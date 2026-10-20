@@ -1,0 +1,66 @@
+1006aff0	FfxiDB::FfxiDB	Constructor. Object is 0x390 bytes; sets FfxiDB::vftable then calls WindowerPlugin ctor.
+10073d60	WindowerPlugin::WindowerPlugin	Base-class constructor (plugin SDK).
+10043280	operator_new	
+100432d0	operator_delete	sized delete (ptr, size)
+10078a50	IPlugin::GetName	stdcall slot 0: returns this+0x11c (char*). Called by Hook.dll PluginManager.
+10078a40	IPlugin::GetVersion	stdcall slot 1: returns this+0x120 (char*).
+10078940	IPlugin::Initialize	stdcall slot 2 (this, core): stores core at +4, core->vslot3() at +8, calls virtual OnLoad (0x48), loads settings via LoadSettingsFile, then virtual OnSettingsLoaded (0x84).
+10078920	IPlugin::Destroy	stdcall slot 3: calls virtual OnUnload (0x4c) then deleting destructor (0x44).
+10078910	IPlugin::Slot4	stdcall slot 4 -> virtual 0x50 (bool, no args)
+10078900	IPlugin::Update	stdcall slot 5 -> virtual OnUpdate 0x54
+100788f0	IPlugin::Render	stdcall slot 6 -> virtual OnRender 0x58
+100788d0	IPlugin::Command	stdcall slot 7 (this, char* cmd): skips a leading space, -> virtual OnCommand 0x5c
+100788b0	IPlugin::Slot8	stdcall slot 8 -> virtual 0x60 (1 arg, bool)
+10078890	IPlugin::Slot9	stdcall slot 9 -> virtual 0x64 (3 args)
+10078870	IPlugin::Slot10	stdcall slot 10 -> virtual 0x68 (3 args)
+10078670	IPlugin::IncomingPacket	stdcall slot 11 (this, a, packet*, b, blocked): -> virtual OnIncomingPacket 0x6c; then on packet 0x0A (zone-in) reloads per-character settings (name at packet+0x84), OnSettingsLoaded, FindGameSignatures; on 0x0B with byte==1 (logout) clears state.
+10078640	IPlugin::OutgoingPacket	stdcall slot 12 -> virtual 0x70 (4 args, returns bool|arg4)
+10078610	IPlugin::Mouse	stdcall slot 13 -> virtual OnMouse 0x74 (type, x, y, delta, blocked) returns bool|blocked
+100785f0	IPlugin::Key	stdcall slot 14 -> virtual OnKey 0x78 (3 args) returns bool|arg3
+100785d0	IPlugin::Slot15	stdcall slot 15 -> virtual 0x7c (4 args)
+100785b0	IPlugin::Slot16	stdcall slot 16 -> virtual 0x80 (4 args)
+1003b7f0	WindowerPlugin::~WindowerPlugin	virtual 0x44: deleting destructor (flag & 1 -> delete this, size 0x144)
+100774a0	WindowerPlugin::OnLoad	virtual 0x48 default (1 arg: core)
+100774b0	WindowerPlugin::OnUnload	virtual 0x4c default
+10077810	WindowerPlugin::Virtual50_ReturnsFalse	virtual 0x50 default (not overridden by FfxiDB)
+10077490	WindowerPlugin::OnUpdate	virtual 0x54 default
+10077480	WindowerPlugin::OnRender	virtual 0x58 default
+10077470	WindowerPlugin::OnCommand	virtual 0x5c default (1 arg)
+10077800	WindowerPlugin::Virtual60_ReturnsFalse	virtual 0x60 default (1 arg)
+100777f0	WindowerPlugin::Virtual64	virtual 0x64 default (3 args)
+100777e0	WindowerPlugin::Virtual68	virtual 0x68 default (3 args)
+100774c0	WindowerPlugin::OnIncomingPacket	virtual 0x6c default: returns 4th arg (blocked) unchanged
+100777d0	WindowerPlugin::OnOutgoingPacket	virtual 0x70 default: returns 4th arg unchanged
+10077460	WindowerPlugin::OnMouse	virtual 0x74 default (5 args) returns false
+100777c0	WindowerPlugin::OnKey	virtual 0x78 default (3 args) returns false
+100777b0	WindowerPlugin::Virtual7c	virtual 0x7c default (4 args)
+100777a0	WindowerPlugin::Virtual80	virtual 0x80 default (4 args)
+10077450	WindowerPlugin::OnSettingsLoaded	virtual 0x84 default; called after settings file load (Initialize, zone-in)
+100149d0	FfxiDB::~FfxiDB	virtual 0x44: deleting destructor
+1006a670	FfxiDB::OnLoad	virtual 0x48: builds default settings (colors #FF006FB8 etc, ZoomDefault, ShowTargetLine...), then LoadMapForZone.
+1006a470	FfxiDB::OnUnload	virtual 0x4c: deletes text object "__FFXIDB_MAP_LABEL__" via core text service.
+1006a180	FfxiDB::OnUpdate	virtual 0x54 -> UpdateImpl
+100716b0	FfxiDB::UpdateImpl	Per-frame: reads player entity from MobArray, derives current map key (0xd02f / 0x14c0 + sub-id), reloads map when it changes. Uses ZoomDefault.
+1006a170	FfxiDB::OnRender	virtual 0x58 -> RenderImpl
+10070b90	FfxiDB::RenderImpl	Draws the minimap (texture, entities, ranges, target line) through the core graphics interface at this+0xd8.
+1006a1a0	FfxiDB::OnCommand	virtual 0x5c: //ffxidb command parser; contains the help text.
+1006a4a0	FfxiDB::OnIncomingPacket	virtual 0x6c: copies the 0x200-byte packet; on id 0x0A (zone-in) clears state and spawns a worker thread (ThreadProc -> ZoneInWorker).
+1006a120	FfxiDB::OnMouse	virtual 0x74 -> MouseImpl (int x,y converted to float)
+10072540	FfxiDB::MouseImpl	type 0=move (drag), 1=left down (start drag if HitTest), 2=left up (end drag), 10=wheel (ctrl+wheel rescales via Scale setting)
+1006a190	FfxiDB::OnSettingsLoaded	virtual 0x84 -> ApplySettings
+10071b50	FfxiDB::ApplySettings	Reads X, Y, Scale, Opacity, Show*/Color*, ShowTargetLine, ZoomDefault from the settings tree and recomputes minimap geometry.
+100774d0	FfxiDB::FindGameSignatures	Pattern-scans FFXiMain.dll for MobArray, TargetArray, ChatInput, Server; prints "CRITICAL ERROR: FAILED TO FIND ..." on failure. Stores pointers at this+0x10..0x38.
+100729e0	FfxiDB::LoadMapForZone	Resolves plugins/FFXIDB/map/{custom_maps,maps}/..., reads scales.json / scaling.json / zoom.json, creates the map texture and label.
+100735e1	FfxiDB::LoadMapForZone_tail	Ghidra split this off LoadMapForZone (starts at an odd address); treat as part of it.
+1006c480	FfxiDB::ReadScalingSettings	Opens map/scaling.json; error "Map: Could not read scaling settings. Error: {}"
+1006f780	FfxiDB::CreateMapTexture	"Map: Could not create map." Sets this+0x23a (map ready) and stores texture size at +0xd0/+0xd4.
+1006f9b0	FfxiDB::CreateCustomMap	"Map: Custom map {} could not be created."
+1006e600	FfxiDB::DrawEntityByType	Looks up entity type string ("Player", "Monster", ...) -> color; "FFXIDB map error: Unknown mob type: {}"
+1006b1f0	FfxiDB::ParseColor	"#AARRGGBB" parser; "FFXIDB: Invalid Color {}, using default color instead."
+1006bd00	FfxiDB::SetOpacity	percentage * 2.55 -> this+0x30
+1006fe00	FfxiDB::HitTest	(x, y) inside the minimap?
+1006c2d0	FfxiDB::SetPosition	(save, x, y) moves the minimap; writes X/Y settings
+1006c110	FfxiDB::SetScale	writes the "Scale" setting
+1006feb0	FfxiDB::ZoneInWorker	thread body: sets this+0x239 (zone changed) so UpdateImpl reloads the map
+1002ad00	FfxiDB::ThreadProc	__beginthreadex trampoline: calls (obj, fn) pair
+1003b550	WindowerPlugin::LoadSettingsFile	Loads plugins/settings/<plugin>.xml ("global" + per-character sections)

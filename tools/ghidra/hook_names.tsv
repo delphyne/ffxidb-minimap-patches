@@ -1,0 +1,1 @@
+1006eb70	PluginManager::LoadPlugin	Loads plugins/<name>.dll: GetFileVersionInfo, LoadLibraryW, GetProcAddress(GetInterfaceVersion) must be in [0x4070300,0x4070300] (4.7.3.0), GetProcAddress(CreateInstance), then calls plugin stdcall slots GetName (0), GetVersion (+4), Initialize (+8).

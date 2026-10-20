@@ -1,0 +1,23 @@
+# Never commit game/plugin binaries (copyrighted; supply your own)
+*.dll
+*.exe
+*.msi
+*.pdb
+
+# Decompiled / derivative output (regenerable; not redistributable)
+out/
+build/
+*_decompiled.c
+*_decompiled.annotated.c
+*_functions.tsv
+*_symbols.tsv
+*_export.c
+
+# Generated artwork (derived from the DLL's embedded resources)
+*.png
+
+# Scratch / OS / Python
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
