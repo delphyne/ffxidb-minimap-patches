@@ -9,8 +9,11 @@ Current features (both **off by default** — a patched plugin looks stock until
 enabled):
 
 - **Square minimap mode** — `//ffxidb square`. Complete.
-- **Coordinate overlay** — `//ffxidb coords`. In progress; see
-  [HANDOFF-coords.md](HANDOFF-coords.md).
+- **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
+  under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
+  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`), `//ffxidb coords
+  <setting> <value>` sets one; they persist as a `<Coords>` block in
+  `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
 
 ## No binaries here
 
@@ -36,7 +39,7 @@ patch/
   cave.asm            the injected code (NASM)
   patch_ffxidb.py     the PE patcher (assembles the cave, wires the hooks)
   make_square_art.py  generates the square frame/mask from the stock round frame
-HANDOFF-coords.md     live spec for the in-progress coordinate overlay
+HANDOFF-coords.md     spec and build notes for the coordinate overlay
 ```
 
 ## Quickstart

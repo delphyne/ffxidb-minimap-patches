@@ -2,11 +2,14 @@
 """Apply the square-minimap toggle to FFXIDB.dll 1.2.3.14.
 
 Pipeline:
-  1. verify the input DLL and its no-ASLR assumption
+  1. verify the input DLL
   2. append a new RWX section holding the code cave + square PNG art
      (assembled from cave.asm with NASM at the section's load address)
-  3. rewrite six call/jump sites in .text to reach the cave
-  4. verify every edit against the exact bytes it is expected to replace
+  3. emit base relocations for every absolute address in the cave, so the
+     patch survives the DLL being loaded away from its preferred base (it
+     always is: polhook and every Windower plugin prefer 0x10000000)
+  4. rewrite the call/jump sites in .text to reach the cave
+  5. verify every edit against the exact bytes it is expected to replace
 
 Nothing in the stock .rsrc, the object size, or existing code paths changes:
 the flag lives in unused object padding (this+0x383) and the square sprites live
@@ -17,6 +20,12 @@ usage: patch_ffxidb.py <in FFXIDB.dll> <square_frame.png> <square_mask.png> <out
 import sys, os, struct, hashlib, subprocess, shutil, tempfile, re
 
 ORIG_MD5 = '9f2b05108d6ceed113fae1f1f2755498'
+# probe shifts used to find the cave's absolute references: the cave is
+# assembled once more with its own address moved by CAVE_PROBE, and once more
+# with the stock image base (IMAGE_BASE / STOCK() in cave.asm) moved by
+# STOCK_PROBE. Dwords that follow one of the shifts are classified from that.
+CAVE_PROBE  = 0x00345000
+STOCK_PROBE = 0x00230000
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # in-place hooks: va -> (expected original bytes, patch-kind, cave-label)
@@ -25,11 +34,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = {
     0x10072479: (bytes.fromhex('8b45ec83f80f'),             'call5', 'cave_apply'),    # ApplySettings
     0x10070a54: (bytes.fromhex('8b7dcc8d75c0'),             'jmp5',  'cave_command'),  # dispatcher fallthrough
-    0x10073d20: (bytes.fromhex('c6863902000001'),           'call5', 'cave_loadtex'),  # LoadMapForZone tail
+    0x10073ced: (bytes.fromhex('c6863802000001'),           'call5', 'cave_loadtex'),  # LoadMapForZone tail (unconditional store)
     0x100710b9: (bytes.fromhex('ffb6dc000000'),             'call5', 'tramp_mask'),    # stage1 mask bind
     0x1007133b: (bytes.fromhex('ffb608010000'),             'call5', 'tramp_frame'),   # ring frame bind
     0x1006f23c: (None,                                      'jmp5',  'cave_dotclip'),  # dot clip (window)
     0x10071667: (bytes.fromhex('8b86d8000000'),             'call5', 'co_render'),     # coord overlay (RenderImpl tail)
+    0x1006a476: (bytes.fromhex('66c781800300000000'),       'call5', 'cave_unload'),   # OnUnload (delete overlay element)
+    0x1003b3eb: (bytes.fromhex('8b4f1885c90f8427010000'),   'jmp5',  'co_load_hook'),  # settings section loader (<Coords> block)
+    0x100239e2: (bytes.fromhex('8985bcfdffff'),             'call5', 'cave_save'),     # full settings rewrite (<global> created)
+}
+# help text: the stock copies 0x43f bytes from .rdata 0x100ad5f8 with
+# `mov ecx,0x10f; rep movsd; movsw; movsb` at two sites (OnLoad 0x1006a3d8..,
+# help getter 0x10070180..).  Each site is re-pointed at co_help (the imm32
+# already carries a stock base relocation, which now relocates the cave
+# address instead) and its length constants rewritten.
+#   va of the imm32 -> (expected bytes, kind)   kind: 'len' = text length,
+#   'len4' = length/4 (rep count), 'ptr' = address of co_help
+HELP_SITES = {
+    0x1006a3e6: ('3f040000', 'len'),  0x1006a40d: ('0f010000', 'len4'),
+    0x1006a414: ('3f040000', 'len'),  0x1006a41f: ('f8d50a10', 'ptr'),
+    0x1006a42d: ('3f040000', 'len'),
+    0x10070195: ('3f040000', 'len'),  0x100701bf: ('0f010000', 'len4'),
+    0x100701c6: ('3f040000', 'len'),  0x100701d1: ('f8d50a10', 'ptr'),
+    0x100701de: ('3f040000', 'len'),
 }
 # the dot-clip hook overwrites a whole straight-line window up to this address
 DOTCLIP_END = 0x1006f268
@@ -56,10 +83,10 @@ def main():
     sect_align  = struct.unpack_from('<I', d, opt + 32)[0]
     file_align  = struct.unpack_from('<I', d, opt + 36)[0]
     size_hdrs   = struct.unpack_from('<I', d, opt + 60)[0]
-    dll_chars   = struct.unpack_from('<H', d, opt + 70)[0]
     sect_tab    = opt + optsz
-    if dll_chars & 0x0040:
-        die('DLL has DYNAMIC_BASE set; this patch assumes a fixed base')
+    reloc_dir   = opt + 96 + 5 * 8          # IMAGE_DIRECTORY_ENTRY_BASERELOC
+    if struct.unpack_from('<H', d, pe + 22)[0] & 0x0001:
+        die('DLL has relocations stripped; cannot add cave relocations')
 
     secs = []
     for i in range(nsec):
@@ -83,11 +110,31 @@ def main():
                 die('dot-clip site %08x unexpected' % va)
         elif bytes(d[o:o+len(orig)]) != orig:
             die('hook site %08x does not match expected bytes' % va)
+    for va, (orig, kind) in HELP_SITES.items():
+        if bytes(d[va_off(va):va_off(va)+4]) != bytes.fromhex(orig):
+            die('help site %08x does not match expected bytes' % va)
 
     cave_va = base + align(max(s['va'] + s['vs'] for s in secs), sect_align)
 
-    # assemble the cave at its load address
-    bin_, syms = assemble(cave_va, png_frame, png_mask)
+    # assemble the cave at its load address, then twice more with the cave
+    # address and the stock image base shifted: the dwords that follow a
+    # shift are absolute references (into the cave or into the stock image)
+    # and need base relocations.
+    code, syms = assemble(cave_va, base, png_frame, png_mask)
+    p_cave, _  = assemble(cave_va + CAVE_PROBE, base, png_frame, png_mask)
+    p_stock, _ = assemble(cave_va, base + STOCK_PROBE, png_frame, png_mask)
+    abs_offs = find_absolute_refs(code, p_cave, CAVE_PROBE, p_stock, STOCK_PROBE)
+
+    # new relocation table = the stock table followed by blocks for the cave,
+    # placed after the code in .sqmod; the directory is repointed to it.
+    old_rva, old_size = struct.unpack_from('<II', d, reloc_dir)
+    old_tab = bytes(d[va_off(base + old_rva) : va_off(base + old_rva) + old_size])
+    walk_reloc_table(old_tab)   # sanity: it must parse exactly to its size
+    cave_rva = cave_va - base
+    tab_off = align(len(code), 4)
+    table = old_tab + reloc_blocks([cave_rva + o for o in abs_offs])
+    bin_ = code + b'\0' * (tab_off - len(code)) + table
+    struct.pack_into('<II', d, reloc_dir, cave_rva + tab_off, len(table))
 
     # append the new section's raw data
     raw_off = align(len(d), file_align)
@@ -117,24 +164,42 @@ def main():
             rel = target - (va + 5)
             d[o:o+n] = op + struct.pack('<i', rel) + b'\x90' * (n - 5)
 
+    # help text sites
+    for va, value in help_values(syms).items():
+        struct.pack_into('<I', d, va_off(va), value)
+
     open(outp, 'wb').write(d)
-    verify(outp, cave_va, syms)
-    print('patched -> %s  (+%d-byte .sqmod at %08x)' % (outp, len(bin_), cave_va))
+    verify(outp, cave_va, syms, {cave_rva + o for o in abs_offs}, old_tab)
+    print('patched -> %s  (+%d-byte .sqmod at %08x, %d cave relocations)'
+          % (outp, len(bin_), cave_va, len(abs_offs)))
 
 def align(v, a):
     return (v + a - 1) // a * a
 
-def assemble(cave_va, png_frame, png_mask):
+def help_values(syms):
+    """va -> dword for every HELP_SITES entry, from the assembled co_help."""
+    n = syms['co_help_end'] - syms['co_help']
+    if n % 4 != 3:
+        die('co_help length %d is not 3 mod 4 (the stock copy tail is movsw+movsb)' % n)
+    if n > 0xffff:
+        die('co_help too long')
+    out = {}
+    for va, (orig, kind) in HELP_SITES.items():
+        out[va] = {'len': n, 'len4': n // 4, 'ptr': syms['co_help']}[kind]
+    return out
+
+def assemble(cave_va, image_base, png_frame, png_mask):
     nasm = shutil.which('nasm') or '/opt/homebrew/bin/nasm'
     with tempfile.TemporaryDirectory() as td:
         shutil.copy(os.path.join(HERE, 'cave.asm'), os.path.join(td, 'cave.asm'))
         shutil.copy(png_frame, os.path.join(td, 'frame.png'))
         shutil.copy(png_mask,  os.path.join(td, 'mask.png'))
         wrapper = ('%%define CAVE_VA 0x%08x\n'
+                   '%%define IMAGE_BASE 0x%08x\n'
                    '%%define PNG_FRAME "frame.png"\n'
                    '%%define PNG_MASK "mask.png"\n'
                    '[map all cave.map]\n'
-                   '%%include "cave.asm"\n') % cave_va
+                   '%%include "cave.asm"\n') % (cave_va, image_base)
         open(os.path.join(td, 'build.asm'), 'w').write(wrapper)
         r = subprocess.run([nasm, '-f', 'bin', 'build.asm', '-o', 'cave.bin'],
                            cwd=td, capture_output=True, text=True)
@@ -147,15 +212,90 @@ def assemble(cave_va, png_frame, png_mask):
             if m:
                 syms[m.group(2)] = int(m.group(1), 16)
         for need in ('cave_apply', 'cave_command', 'cave_loadtex', 'tramp_mask',
-                     'tramp_frame', 'cave_dotclip', 'co_render', 'co_create'):
+                     'tramp_frame', 'cave_dotclip', 'co_render', 'co_create', 'cave_unload',
+                     'co_load_hook', 'cave_save', 'co_help', 'co_help_end'):
             if need not in syms:
                 die('symbol %s missing from map' % need)
         return bindata, syms
 
-def verify(path, cave_va, syms):
+def find_absolute_refs(code, p_cave, d_cave, p_stock, d_stock):
+    """Offsets of every dword in `code` that is an absolute address.
+
+    `p_cave` is the same source assembled with the cave moved by d_cave;
+    `p_stock` with the stock image base (IMAGE_BASE) moved by d_stock. For
+    each dword, how it reacted to the two shifts says what it is:
+      +d_cave / unchanged  absolute cave address      -> relocate
+      unchanged / +d_stock absolute stock address     -> relocate
+      -d_cave / +d_stock   rel32 from cave into stock -> nothing (they move
+                           together at load time)
+    Any other change is something position-dependent we do not understand."""
+    n = len(code)
+    if len(p_cave) != n or len(p_stock) != n:
+        die('probe assembly differs in size')
+    mask = 0xffffffff
+    absolute, covered = [], set()
+    i = 0
+    while i + 4 <= n:
+        a = struct.unpack_from('<I', code, i)[0]
+        b = struct.unpack_from('<I', p_cave, i)[0]
+        c = struct.unpack_from('<I', p_stock, i)[0]
+        if a == b and a == c:
+            i += 1; continue
+        k1, k2 = (b - a) & mask, (c - a) & mask
+        if (k1, k2) == (d_cave, 0) or (k1, k2) == (0, d_stock):
+            absolute.append(i)
+        elif (k1, k2) == ((-d_cave) & mask, d_stock):
+            pass                                    # rel32 into stock code
+        else:
+            i += 1; continue                        # not a dword boundary
+        covered.update(range(i, i + 4)); i += 4
+    stray = [i for i in range(n)
+             if (code[i] != p_cave[i] or code[i] != p_stock[i]) and i not in covered]
+    if stray:
+        die('cave has position-dependent bytes that are not plain absolute '
+            'dwords at offsets %s' % ', '.join('0x%x' % o for o in stray[:8]))
+    if not absolute:
+        die('no absolute references found in the cave (probe failed?)')
+    return absolute
+
+def reloc_blocks(rvas):
+    """IMAGE_BASE_RELOCATION blocks (type 3 HIGHLOW) for the given RVAs."""
+    pages = {}
+    for r in rvas:
+        pages.setdefault(r & ~0xfff, []).append(r & 0xfff)
+    out = b''
+    for page in sorted(pages):
+        ents = [0x3000 | o for o in sorted(pages[page])]
+        if len(ents) % 2:
+            ents.append(0)                      # IMAGE_REL_BASED_ABSOLUTE pad
+        out += struct.pack('<II', page, 8 + 2 * len(ents))
+        out += b''.join(struct.pack('<H', e) for e in ents)
+    return out
+
+def walk_reloc_table(tab):
+    """-> set of HIGHLOW RVAs in a relocation table; dies if it is malformed."""
+    rvas, p = set(), 0
+    while p < len(tab):
+        if p + 8 > len(tab):
+            die('relocation table truncated')
+        page, size = struct.unpack_from('<II', tab, p)
+        if size < 8 or size % 4 or p + size > len(tab):
+            die('relocation block at %#x malformed' % p)
+        for q in range(p + 8, p + size, 2):
+            e = struct.unpack_from('<H', tab, q)[0]
+            kind, off = e >> 12, e & 0xfff
+            if kind == 3:
+                rvas.add(page + off)
+            elif kind != 0:
+                die('unexpected relocation type %d' % kind)
+        p += size
+    return rvas
+
+def verify(path, cave_va, syms, cave_reloc_rvas, old_tab):
     """Self-check the written file: every hook site must now hold a 5-byte
-    rel32 branch whose target is exactly its cave label, and the cave's new
-    section must be present and mapped."""
+    rel32 branch whose target is exactly its cave label, the cave's new
+    section must be present and mapped, and the relocation directory must
+    carry the stock table plus exactly the cave's absolute references."""
     d = open(path, 'rb').read()
     pe = struct.unpack_from('<I', d, 0x3c)[0]
     optsz = struct.unpack_from('<H', d, pe + 20)[0]
@@ -182,7 +322,22 @@ def verify(path, cave_va, syms):
         rel = struct.unpack_from('<i', d, o + 1)[0]
         if va + 5 + rel != syms[label]:
             die('verify: hook %08x does not reach %s' % (va, label))
-    print('verify: %d/%d hooks reach their cave labels; .sqmod present' % (len(HOOKS), len(HOOKS)))
+    for va, value in help_values(syms).items():
+        if struct.unpack_from('<I', d, off(va))[0] != value:
+            die('verify: help site %08x not patched' % va)
+    # relocations: stock table intact, cave entries exactly as computed
+    rva, size = struct.unpack_from('<II', d, pe + 24 + 96 + 5 * 8)
+    tab = d[off(base + rva) : off(base + rva) + size]
+    if tab[:len(old_tab)] != old_tab:
+        die('verify: stock relocation table not preserved')
+    sq = next(s for s in secs if s[0] == b'.sqmod')
+    in_cave = {r for r in walk_reloc_table(tab) if sq[1] <= r < sq[1] + sq[2]}
+    if in_cave != cave_reloc_rvas:
+        die('verify: cave relocations mismatch (%d in table, %d expected)'
+            % (len(in_cave), len(cave_reloc_rvas)))
+    print('verify: %d/%d hooks reach their cave labels; %d help sites patched; '
+          '.sqmod present; %d cave relocations'
+          % (len(HOOKS), len(HOOKS), len(HELP_SITES), len(in_cave)))
 
 def cave_bytes(d, cave_va):
     pe = struct.unpack_from('<I', d, 0x3c)[0]

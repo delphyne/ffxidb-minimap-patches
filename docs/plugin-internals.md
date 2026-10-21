@@ -68,7 +68,8 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x160`/`+0x18c`/`+0x1b8`/`+0x1e4` | dot sprites (res 104/105/106/103) |
 | `+0x210` | texture factory `{[0]=factory, [8]=device, vtbl+0x38/+0x40}` |
 | `+0x230` | core/render context (also reaches the text manager) |
-| `+0x239`/`+0x23a` | zone-changed / map-ready flags |
+| `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook) |
+| `+0x239`/`+0x23a` | zone-changed / map-ready flags; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load |
 | `+0x383` | **square-mode flag** (added by the patch; was unused padding) |
 
 Each sprite is a 44-byte (`0x2c`) struct; its dword[0] is the texture bound via
@@ -78,35 +79,34 @@ Each sprite is a 44-byte (`0x2c`) struct; its dword[0] is the texture bound via
 
 Called as `method(... args ..., device)` stdcall via `[vtable + idx]`:
 
-| idx | method |
-|---|---|
-| `0xf4` | SetTexture(stage, tex) / SetRenderState |
-| `0xfc` | SetTextureStageState(stage, type, value) |
-| `0x120` | DrawPrimitiveUP(primtype, count, verts, stride) |
-| `0x130` | SetFVF(fvf) |
+| idx | method | source |
+|---|---|---|
+| `0x00` | SetText(element, `char*`) — plain C string | stock, LuaCore `set_text` |
+| `0x04` | SetVisible(element, int) | stock, `set_visibility` |
+| `0x08` | SetFont(element, 2, `&fontStringObject`) | stock, `set_font` |
+| `0x10` | SetFontSize(element, float) | stock, `set_font_size` |
+| `0x14` | SetWeight(element, int) e.g. 400/700 | stock |
+| `0x18` | SetColor(element, a, r, g, b) | stock, `set_color` |
+| `0x1c` | SetStrokeWidth(element, float) — stock label uses 1.0 | stock, `set_stroke_width` |
+| `0x20` | SetStrokeColor(element, a, r, g, b) — stock label uses (ff,1d,30,43) | stock, `set_stroke_color` |
+| `0x28` | SetLocation(element, `float x`, `float y`) — **by value** | stock, `set_location` |
+| `0x2c` | GetLocation(element, `float* x`, `float* y`) | `get_location` |
+| `0x30` | GetExtents(element, `float* w`, `float* h`) | `get_extents` |
+| `0x34` | GetSize(element, `float* w`, `float* h`) — what the stock dot/label drawer (`1006f1f0`) uses to centre a label; zeroes two locals, calls this, then calls `0x28` with `(mouseX - w/2 + 0.5, mouseY - h - c)`. An earlier reading of this slot as "SetPosition(&x,&y)" left the overlay stuck at (0,0). | stock |
+| `0x38` | SetBgColor(element, a, r, g, b) | `set_bg_color` |
+| `0x3c` | SetBgVisible(element, int) | `set_bg_visibility` |
+| `0x44` | SetBold(element, int) | `set_bold` |
+| `0x48` | SetItalic(element, int) | `set_italic` |
+| `0x4c` | SetRightJustified(element, int) | `set_right_justified` |
+| `0x50` | SetBgBorderSize(element, float) | `set_bg_border_size` |
 
-FVFs seen: `0x44` (XYZRHW|DIFFUSE, stride `0x14`) for colored lines/quads; `0x144`
-(adds TEX1, stride `0x1c`) for dots; `0x344` for the textured map quad.
-
-## Text element API (the overlay's basis)
-
-Created via the text manager at `*(this+0x230)`: `service = *( *(this+0x230) + 4 )`,
-`collection = service->vtbl[0x10](service)`, `element = collection->vtbl[0](name)`.
-The map label does exactly this with `"__FFXIDB_MAP_LABEL__"` in `LoadMapForZone`.
-
-Element methods are **stdcall with the element pushed last**
-(`SetX(args..., element)` via `call [element_vtable + idx]`):
-
-| idx | method |
-|---|---|
-| `0x00` | SetText(element, `char*`) — takes a plain C string |
-| `0x04` | SetVisible(element, int) |
-| `0x08` | SetFont(element, 2, `&fontStringObject`) |
-| `0x10` | SetSize(element, float) |
-| `0x14` | SetWeight(element, int) e.g. 400/700 |
-| `0x18` | SetColor(element, a, r, g, b) |
-| `0x20` | second color (outline/shadow) |
-| `0x34` | SetPosition(element, `&xFloat`, `&yFloat`) |
+The "LuaCore" column comes from `plugins/LuaCore.dll`'s `windower.text.*`
+bindings (registered at `1007eeb3`, each `push fn / mov edx,name`): every
+binding fetches the text service via `core+4` → vtbl `0x10` → collection, looks
+the element up with collection vtbl `0x08` Get(name) (stock FFXIDB uses vtbl
+`0x00` GetOrCreate), then calls the slot above. The text objects, including
+their background box, are drawn by the engine **before** plugin `OnRender`, so
+anything a plugin draws in `RenderImpl` lands on top of them.
 
 The engine default font object `"Consolas"` is the static at `0x100c5b60`.
 
@@ -116,9 +116,95 @@ Stock keys (per-character sections override `global`): `X`, `Y`, `Opacity`,
 `ShowPC`/`ColorPC`, `ShowNPC`/`ColorNPC`, `ShowMob`/`ColorMob`,
 `ShowMarker`/`ColorMarker`, `ShowTargetLine`, `Ranges`, `Scale`, `ZoomDefault`.
 
-Getters (all thiscall on the node returned by `FUN_10014600(this, &key)`):
+Getters (all thiscall on the node returned by `FUN_10014600(tree, &key)`, where
+`tree = *(this+0x230) + 0xb8` is the settings tree inside the core context, **not**
+the plugin object; stock code does `mov ecx,[esi+0x230]; add ecx,0xb8` before
+every call, and passing `this` crashes on `**(this+0x40)`):
 `FUN_100262d0` → bool, `FUN_10025f90` → int, color via extracting the node string
-then `ParseColor`. The patch adds `Square` (bool) and `Coords` (bool) using these.
+then `ParseColor`. The value string of a node is the `std::string` at
+`node+0x20`, or at `node+0x50` when the byte at `node+4` is set (per-character
+override present). Missing keys yield an empty node: int → 0, bool → false.
+
+The patch adds `Square` (bool, flat, read through the stock getter) and a
+nested `<Coords>` block that the stock tree cannot hold:
+
+```xml
+<Coords>
+  <Enabled>false</Enabled>
+  <Font>Consolas</Font>
+  <FontSize>12</FontSize>
+  <TextColor>#FFFFFFFF</TextColor>
+  <BackgroundColor>#A0202020</BackgroundColor>
+  <X>-1</X>
+  <Y>-1</Y>
+</Coords>
+```
+
+### How the file is read and written (and why the block needs hooks)
+
+The tree is a flat case-insensitive map (red-black tree at `tree+0x40`, key
+`std::string` at map-node `+0x10`, value record at `+0x28`). A value record is
+`{parent, modified byte, name, global value, comment, character value, flag}`
+with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
+
+- **Load**: `WindowerPlugin::LoadSettingsFile` calls the section loader
+  `FUN_1003b380(thiscall tree, TiXmlElement* section)` once for `global` and
+  once for the character section. For each child node it keeps comments
+  (type 2) and, for elements (type 1), **only those whose first child is a
+  text node** (`vtbl+0x30` ToText) — `<Coords><Enabled>…` has an element as
+  first child and is silently skipped. `co_load_hook` (jmp at `0x1003b3eb`,
+  with `edi` = element, `esi` = node) consumes any element named `Coords`
+  there: each child element with a text child is applied through the same
+  setters the command uses, a bare text child (`<Coords>true</Coords>`, the
+  old flat key) is read as `Enabled`, then it jumps to the next-sibling path
+  (`0x1003b51d`). Everything else re-runs the displaced instructions.
+- **Save**: there are two writers. `FUN_10023dd0(key)` (called by the stock
+  setters after every `//ffxidb` command) and `FUN_100238d0` (the full
+  rewrite behind `//ffxidb save`): load the file into a `TiXmlDocument`,
+  delete every child of `<settings>`, recreate `<global>` and the character
+  sections from the tree, save. Foreign elements do not survive, so
+  `cave_save` (call at `0x100239e2`, right after `<global>` is created and
+  its `TiXmlElement*` lands in `eax`/`[ebp-0x244]`) appends the `<Coords>`
+  block from the cave's globals, and the coords command persists by calling
+  `FUN_100238d0(thiscall tree)` — the same call `//ffxidb save` makes.
+- **TinyXML from the cave** (copied from how `FUN_100238d0` writes
+  `global`): build a stack temp, `InsertEndChild` clones it, destroy the
+  temp. `FUN_10075e70(thiscall temp, const char*)` TiXmlElement temp (0x8c
+  bytes), `FUN_10013990(thiscall temp, const char*)` TiXmlText temp (0x40),
+  `FUN_10076110(thiscall parent, const TiXmlNode*)` InsertEndChild → new node,
+  `vtbl+0x14` ToElement. Destroy an element temp with the vftable reset to
+  `0x100b7294` then `FUN_10075910` (element part), `FUN_1003aa70` on
+  `temp+0x40` (attribute set), `FUN_100761e0` (node part); a text temp with
+  vftable `0x100b018c` then `FUN_100761e0`. TiXmlNode layout: `+0x14` type
+  (1 element, 2 comment, 4 text), `+0x18` first child, `+0x20` value
+  `std::string`, `+0x3c` next sibling.
+
+Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,
+`BackgroundColor`, `Font`, `CoordX`, `CoordY`) are no longer read; a flat
+`<Coords>true</Coords>` still enables the overlay and is rewritten nested on
+the next save.
+
+## Console output and help text
+
+Plugin → chat: `core = [this+0x230]`, `service = [core+8]`, then
+`push text; push service; call [vtbl+0xc]` (stdcall, callee cleans). That is
+what the stock code does for `FFXIDB: Invalid Color {}` (`0x1006b350`) and
+`FFXIDB map error` (`0x1006e76f`). `co_print` wraps it.
+
+The `//ffxidb` help text is a 0x43f-byte string at `.rdata 0x100ad5f8`,
+copied into a `std::string` with a fixed `mov ecx,0x10f; rep movsd; movsw;
+movsb` at two sites: `OnLoad` (`0x1006a3d8`, registered with the core through
+`FUN_10024180`) and the help getter `FUN_10070180`. The patcher repoints the
+`mov esi, imm32` at both sites to the cave's `co_help` (the imm32 already
+carries a base relocation, which now relocates the cave address) and rewrites
+the four length constants per site; the cave pads the text so its length stays
+3 mod 4 for the `movsw`/`movsb` tail.
+
+The command dispatcher `FUN_100701f0(thiscall this, vector<std::string>*
+tokens)` keeps `this` at `[ebp-0x2c]`, `&tokens` at `[ebp-0x34]` and the
+token count at `[ebp-0x30]`; tokens are 0x18-byte MSVC SSO strings, token 0
+is the sub-command (the `ffxidb` word is already stripped). `ebx` is not saved
+by its prologue, so cave code reached from it must preserve `ebx`.
 
 ## Statically-linked libraries (not plugin logic)
 

@@ -54,9 +54,11 @@ for y in range(h):
     for x in range(w):
         d = max(abs(x - C), abs(y - C))
         fr[(y*w+x)*4:(y*w+x)*4+4] = bytes(profile.get(d, (0, 0, 0, 0)))
-# copy the original "N" compass tab (dark blob + white glyph) onto the top edge
+# copy the original "N" compass tab (dark blob + white glyph) onto the top edge.
+# Columns 103..144 hold the trapezoid; outside that the ring's arms curve down
+# into the map area, so they are left out.
 for y in range(14, 38):
-    for x in range(80, 170):
+    for x in range(103, 145):
         r, g, b, a = P(x, y)
         if a == 0: continue
         if (r < 90 and g < 110) or (113 <= x <= 135 and 22 <= y <= 33 and r > 90):
