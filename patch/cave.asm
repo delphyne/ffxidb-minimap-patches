@@ -58,6 +58,7 @@ org CAVE_VA
 %define STR_CONSOLAS      STOCK(0x0ad074)   ; "Consolas" (stock .rdata, first entry of the engine font list)
 %define STR_ARIAL         STOCK(0x0ad080)   ; "Arial"    (its fallback)
 %define IAT_GetModuleHandleW STOCK(0x0840ac) ; kernel32!GetModuleHandleW import slot (stdcall, 1 arg)
+%define IAT_GetProcAddress   STOCK(0x0840b0) ; kernel32!GetProcAddress import slot (stdcall, 2 args)
 %define LC_CTX_RVA        0x1ca420          ; LuaCore.dll: its context object pointer (get_info reads
                                             ; menu_open from [[ctx+0x38]+0x74]; see "coords mem")
 
@@ -84,8 +85,23 @@ org CAVE_VA
 %define HK_TEXT_DRAW   0x0796e0   ; thiscall(ecx=el): draw background + text (needs +0xe2 && +0x1c)
 %define EL_DRAWVIS     0xe2       ; byte: visibility as seen by the draw pass (copied from +0x30 by update)
 
+; ---- FFXiMain.dll menu system (found 2026-10-21 from a live image dump; see
+; docs/plugin-internals.md "FFXiMain menus").  All RVAs; the base comes from
+; GetModuleHandleW and the guard bytes must match or the feature stays off.
+%define FFX_MGR_RVA    0x621838   ; menu manager singleton: +0 list head node, +0x54 focused menu
+%define FFX_NAME_RVA   0x35d2c0   ; "menu    mapframe" (16 bytes): the full-screen map window
+%define FFX_GUARD_RVA  0x0b25b4   ; map code: 68 <name VA> B9 <mgr VA> E8 ... (push name; mov ecx,mgr; call Show)
+%define MNODE_NEXT     0x00       ; list node: next
+%define MNODE_ITEM     0x10       ; list node: menu object
+%define MNODE_DEAD     0x14       ; list node: byte, skip when set
+%define MENU_STATE     0x10       ; menu object: dword, 0xe = closed/dead
+%define MENU_HDR       0x04       ; menu object: header pointer
+%define MENU_FLAGS     0x34
+%define MENU_VIS       0x6e       ; byte: 0 while the window is shown (debug only)
+%define MHDR_NAME      0x46       ; header: 16-byte padded name
+
 ; ---- coordinate overlay settings ----
-%define CO_NKEYS    9                    ; entries in co_key_tab (show-all / save loops)
+%define CO_NKEYS    10                   ; entries in co_key_tab (show-all / save loops)
 %define CO_VA_BOTTOM 0                   ; VAlign values (g_co_va; index into co_va_names)
 %define CO_VA_TOP    1
 %define CO_VA_CENTER 2
@@ -260,23 +276,73 @@ cave_command:
     test    al, al
     jnz     .co_mem
 .co_nk3:
+    cmp     edx, 4
+    jne     .co_nk4
+    mov     edi, s_find
+    mov     ecx, 4
+    call    co_ieq
+    test    al, al
+    jnz     .co_find
+    mov     edi, s_ptrs
+    mov     ecx, 4
+    call    co_ieq
+    test    al, al
+    jnz     .co_ptrs
+.co_nk4:
+    cmp     edx, 7
+    jne     .co_nk5
+    mov     edi, s_dumpimg
+    mov     ecx, 7
+    call    co_ieq
+    test    al, al
+    jnz     .co_dumpimg
+.co_nk5:
     mov     eax, msg_unknown
     call    co_print
     jmp     R_cmd_done
 .co_mem:
     cmp     dword [ebp-0x30], 2
     jbe     .co_mem_now
-    call    co_join                   ; "mem <frames>": dump from the render loop that many frames later
-    mov     eax, g_co_join
+    call    co_join                   ; "mem <frames>" or "mem #hexaddr"
+    mov     esi, g_co_join
+    cmp     byte [esi], '#'
+    je      .co_mem_addr
+    cmp     word [esi], '0x'
+    je      .co_mem_addr
+    mov     eax, esi
     call    co_parse_int
     test    eax, eax
     js      .co_bad
-    mov     [g_co_memdelay], eax
+    mov     [g_co_memdelay], eax      ; dump from the render loop that many frames later
     mov     eax, msg_mem_armed
     call    co_print
     jmp     R_cmd_done
+.co_mem_addr:
+    call    co_parse_hex              ; esi, ecx -> eax
+    cmp     byte [g_co_ok], 0
+    je      .co_bad
+    mov     [g_co_m3], eax
+    call    co_memdump_at             ; dump 0x100 bytes at that address
+    jmp     R_cmd_done
 .co_mem_now:
     call    co_memdump
+    jmp     R_cmd_done
+.co_find:
+    call    co_find                   ; scan readable memory for "menu    "
+    jmp     R_cmd_done
+.co_dumpimg:
+    call    co_dumpimg                ; write FFXiMain's live image to C:\ffximain_dump.bin
+    jmp     R_cmd_done
+.co_ptrs:
+    cmp     dword [ebp-0x30], 2
+    jbe     .co_bad
+    call    co_join
+    mov     esi, g_co_join
+    call    co_parse_hex
+    cmp     byte [g_co_ok], 0
+    je      .co_bad
+    mov     [g_co_m3], eax
+    call    co_ptrs                   ; scan FFXiMain's image for pointers near that address
     jmp     R_cmd_done
 .co_hook:
     cmp     dword [ebp-0x30], 2
@@ -351,11 +417,10 @@ tok_ptr:
 ; =====================================================================
 cave_loadtex:
     pushad
-    cmp     byte [g_lt_init], 0
-    jne     .inited
-    mov     byte [esi+FLD_FLAG], 0    ; first load only: round until ApplySettings runs
-    mov     byte [g_lt_init], 1
-.inited:
+    ; (No reset of the square flag here: ApplySettings runs from
+    ; OnSettingsLoaded before anything is drawn and sets it from the file; an
+    ; earlier first-load reset undid that value on //load, so a reloaded
+    ; plugin came up round until the next zone.)
     ; --- square frame -> sprite_frame ---
     mov     edi, [esi+FLD_FACT]
     mov     eax, png_frame
@@ -1034,6 +1099,17 @@ co_set_x:                             ; signed px offset from the HAlign edge (s
     mov     eax, 2
     ret
 
+co_set_hideonmap:                     ; true/false: hide the minimap + overlay while the game map is open
+    call    co_parse_bool
+    test    eax, eax
+    js      .bad
+    mov     [g_co_hidemap], al
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, 2
+    ret
+
 co_set_halign:                        ; left / right / center
     cmp     ecx, 4
     jne     .n1
@@ -1182,6 +1258,14 @@ co_fmt_value:
     je      .y
     cmp     eax, 7
     je      .va
+    cmp     eax, 8
+    je      .ha
+    mov     esi, s_true                  ; 9 = HideOnMap
+    cmp     byte [g_co_hidemap], 0
+    jne     .cp
+    mov     esi, s_false
+    jmp     .cp
+.ha:
     mov     esi, [g_co_ha]               ; 8 = HAlign
     mov     esi, [co_ha_names+esi*4]
     jmp     .cp
@@ -1317,6 +1401,44 @@ co_debug:
     call    co_dbg_dw
     mov     eax, g_co_out
     call    co_print
+    ; map menu: ffx base, mapframe object, its +0x10 +0x34, bytes +0x6e +0x70 +0x75, manager +0x54 (focus), gate flags
+    call    co_ffx_init
+    mov     edi, g_co_out
+    mov     esi, s_dbg_map
+    call    co_strcpy
+    mov     eax, [g_co_ffx]
+    call    co_dbg_dw
+    push    edi
+    call    co_map_find
+    pop     edi
+    mov     [g_co_tmp], eax
+    call    co_dbg_dw
+    mov     esi, [g_co_tmp]
+    test    esi, esi
+    jz      .mgr
+    mov     eax, [esi+MENU_STATE]
+    call    co_dbg_dw
+    mov     eax, [esi+MENU_FLAGS]
+    call    co_dbg_dw
+    movzx   eax, byte [esi+MENU_VIS]
+    call    co_dbg_dw
+    movzx   eax, byte [esi+0x70]
+    call    co_dbg_dw
+    movzx   eax, byte [esi+0x75]
+    call    co_dbg_dw
+.mgr:
+    mov     eax, [g_co_ffx]
+    test    eax, eax
+    jz      .flags
+    mov     eax, [eax+FFX_MGR_RVA+0x54]
+    call    co_dbg_dw
+.flags:
+    movzx   eax, byte [g_co_hidemap]
+    call    co_dbg_dw
+    movzx   eax, byte [g_co_mapopen]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
     ret
 
 ; co_memdump -- "coords mem": prints the LuaCore.dll and FFXiMain.dll bases,
@@ -1356,6 +1478,7 @@ co_memdump:
     call    co_dbg_dw
     mov     eax, g_co_out
     call    co_print
+co_memdump_at:                           ; dump 0x100 bytes at g_co_m3 (8 lines of 8 dwords)
     mov     esi, [g_co_m3]
     test    esi, esi
     jz      .r
@@ -1385,6 +1508,404 @@ co_memdump:
     cmp     dword [g_co_i], 0x100
     jb      .line
 .r:
+    ret
+
+; co_parse_hex -- esi=ptr, ecx=len -> eax; accepts "#", "0x" or bare hex, 1..8 digits; g_co_ok
+co_parse_hex:
+    mov     byte [g_co_ok], 0
+    xor     eax, eax
+    test    ecx, ecx
+    jz      .r
+    cmp     byte [esi], '#'
+    jne     .n0x
+    inc     esi
+    dec     ecx
+    jmp     .go
+.n0x:
+    cmp     ecx, 2
+    jb      .go
+    cmp     word [esi], '0x'
+    jne     .go
+    add     esi, 2
+    sub     ecx, 2
+.go:
+    test    ecx, ecx
+    jz      .r
+    cmp     ecx, 8
+    ja      .r
+    xor     eax, eax
+.l:
+    movzx   edx, byte [esi]
+    sub     dl, '0'
+    cmp     dl, 9
+    jbe     .d
+    sub     dl, 'A' - '0'
+    cmp     dl, 5
+    jbe     .a
+    sub     dl, 'a' - 'A'
+    cmp     dl, 5
+    ja      .r
+.a:
+    add     dl, 10
+.d:
+    shl     eax, 4
+    or      eax, edx
+    inc     esi
+    dec     ecx
+    jnz     .l
+    mov     byte [g_co_ok], 1
+.r:
+    ret
+
+; co_k32_init -- resolve the kernel32 routines in co_k32_tab (once)
+co_k32_init:
+    cmp     dword [g_k32_vq], 0
+    jne     .r
+    push    ws_kernel32
+    call    [IAT_GetModuleHandleW]
+    test    eax, eax
+    jz      .r
+    mov     esi, co_k32_tab
+    mov     edi, eax
+.l:
+    mov     eax, [esi]                ; name
+    test    eax, eax
+    jz      .r
+    push    eax
+    push    edi
+    call    [IAT_GetProcAddress]
+    mov     ecx, [esi+4]              ; slot
+    mov     [ecx], eax
+    add     esi, 8
+    jmp     .l
+.r:
+    ret
+
+; co_dumpimg -- "coords dumpimg": write FFXiMain.dll's live (unpacked) image
+; to C:\ffximain_dump.bin, RVA-indexed (unreadable pages written as zeros),
+; for offline analysis.  The on-disk DLL is packed, so this is the only way
+; to disassemble the menu code.
+co_dumpimg:
+    pushad
+    call    co_k32_init
+    cmp     dword [g_k32_cf], 0
+    je      .fail
+    push    ws_ffximain
+    call    [IAT_GetModuleHandleW]
+    test    eax, eax
+    jz      .fail
+    mov     [g_co_m1], eax            ; base
+    mov     ecx, [eax+0x3c]
+    mov     ecx, [eax+ecx+0x50]
+    add     ecx, eax
+    mov     [g_co_m2], ecx            ; end
+    push    0                         ; hTemplate
+    push    0x80                      ; FILE_ATTRIBUTE_NORMAL
+    push    2                         ; CREATE_ALWAYS
+    push    0                         ; security
+    push    0                         ; no sharing
+    push    0x40000000                ; GENERIC_WRITE
+    push    s_dumppath
+    call    [g_k32_cf]
+    cmp     eax, -1
+    je      .fail
+    mov     [g_co_m0], eax            ; handle
+    mov     esi, [g_co_m1]
+.region:
+    cmp     esi, [g_co_m2]
+    jae     .close
+    mov     ebx, esi
+    call    co_region
+    test    eax, eax
+    jz      .close
+    mov     edi, [g_co_rnext]
+    cmp     edi, [g_co_m2]
+    jbe     .len
+    mov     edi, [g_co_m2]
+.len:
+    sub     edi, esi                  ; bytes in this region (within the image)
+    cmp     eax, 1
+    jne     .zeros
+    push    0
+    push    g_co_m3
+    push    edi
+    push    esi
+    push    dword [g_co_m0]
+    call    [g_k32_wf]                ; WriteFile(h, esi, len, &written, 0)
+    add     esi, edi
+    jmp     .region
+.zeros:
+    test    edi, edi
+    jz      .region
+    mov     ecx, edi
+    cmp     ecx, 4096
+    jbe     .z1
+    mov     ecx, 4096
+.z1:
+    push    ecx                       ; keep the chunk length across the call
+    push    0
+    push    g_co_m3
+    push    ecx
+    push    g_zero
+    push    dword [g_co_m0]
+    call    [g_k32_wf]                ; WriteFile(h, zeros, len, &written, 0)
+    pop     ecx
+    add     esi, ecx
+    sub     edi, ecx
+    jmp     .zeros
+.close:
+    push    dword [g_co_m0]
+    call    [g_k32_ch]
+    mov     edi, g_co_out
+    mov     esi, s_dump_done
+    call    co_strcpy
+    mov     eax, [g_co_m1]
+    call    co_dbg_dw
+    mov     eax, [g_co_m2]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    popad
+    ret
+.fail:
+    mov     eax, s_dump_fail
+    call    co_print
+    popad
+    ret
+
+; co_region -- ebx = address: VirtualQuery into g_mbi.  Returns eax = 0 at
+; the end of user space / on failure; else [g_mbi] filled, g_co_rnext =
+; region end, and al = 1 when the region is committed and readable.
+co_region:
+    cmp     ebx, 0x7fff0000
+    jae     .fail
+    push    28
+    push    g_mbi
+    push    ebx
+    call    [g_k32_vq]
+    test    eax, eax
+    jz      .fail
+    mov     eax, [g_mbi]              ; BaseAddress
+    add     eax, [g_mbi+12]           ; + RegionSize
+    jc      .fail
+    mov     [g_co_rnext], eax
+    cmp     dword [g_mbi+16], 0x1000  ; State == MEM_COMMIT
+    jne     .skip
+    mov     eax, [g_mbi+20]           ; Protect
+    test    eax, 0x100                ; PAGE_GUARD
+    jnz     .skip
+    and     eax, 0xff
+    cmp     eax, 0x02                 ; PAGE_READONLY
+    je      .ok
+    cmp     eax, 0x04                 ; PAGE_READWRITE
+    je      .ok
+    cmp     eax, 0x08                 ; PAGE_WRITECOPY
+    je      .ok
+    cmp     eax, 0x20                 ; PAGE_EXECUTE_READ
+    je      .ok
+    cmp     eax, 0x40                 ; PAGE_EXECUTE_READWRITE
+    je      .ok
+    cmp     eax, 0x80                 ; PAGE_EXECUTE_WRITECOPY
+    je      .ok
+.skip:
+    mov     eax, 2                    ; region exists but is not readable
+    ret
+.ok:
+    mov     eax, 1
+    ret
+.fail:
+    xor     eax, eax
+    ret
+
+; co_find -- "coords find": scan every committed readable region for the
+; bytes "menu    " (menu + 4 spaces: FFXI's active-menu name format) and
+; print up to 12 hits with 32 bytes of text each; hits inside FFXiMain.dll's
+; image are tagged with their RVA.
+co_find:
+    pushad
+    call    co_k32_init
+    cmp     dword [g_k32_vq], 0
+    je      .done
+    push    ws_ffximain
+    call    [IAT_GetModuleHandleW]
+    mov     [g_co_m1], eax            ; FFXiMain base
+    xor     ecx, ecx
+    test    eax, eax
+    jz      .nosz
+    mov     ecx, [eax+0x3c]
+    mov     ecx, [eax+ecx+0x50]       ; SizeOfImage
+.nosz:
+    mov     [g_co_m2], ecx
+    xor     ebx, ebx
+    mov     dword [g_co_i], 0
+.region:
+    call    co_region
+    test    eax, eax
+    jz      .done
+    cmp     eax, 1
+    jne     .next
+    mov     esi, [g_mbi]
+    mov     edi, [g_co_rnext]
+    sub     edi, 32                   ; keep the 32-byte print inside the region
+    jc      .next
+.scan:
+    cmp     esi, edi
+    jae     .next
+    cmp     dword [esi], 0x756e656d   ; "menu"
+    jne     .adv
+    cmp     dword [esi+4], 0x20202020 ; "    "
+    jne     .adv
+    call    co_find_print
+    inc     dword [g_co_i]
+    cmp     dword [g_co_i], 12
+    jae     .done
+.adv:
+    inc     esi
+    jmp     .scan
+.next:
+    mov     ebx, [g_co_rnext]
+    jmp     .region
+.done:
+    mov     edi, g_co_out
+    mov     esi, s_find_done
+    call    co_strcpy
+    mov     eax, [g_co_i]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    popad
+    ret
+
+; co_find_print -- esi = hit: "co find #addr img+#rva|heap: <32 chars>"
+co_find_print:
+    push    esi
+    push    edi
+    mov     edi, g_co_out
+    push    esi
+    mov     esi, s_find_hit
+    call    co_strcpy
+    pop     esi
+    mov     eax, esi
+    call    co_dbg_dw
+    mov     eax, esi
+    sub     eax, [g_co_m1]
+    cmp     eax, [g_co_m2]
+    jae     .heap
+    push    esi
+    push    eax
+    mov     esi, s_img
+    call    co_strcpy
+    pop     eax
+    call    co_dbg_dw
+    pop     esi
+    jmp     .txt
+.heap:
+    push    esi
+    mov     esi, s_heap
+    call    co_strcpy
+    pop     esi
+.txt:
+    mov     ecx, 32
+.c:
+    mov     al, [esi]
+    cmp     al, 0x20
+    jb      .dot
+    cmp     al, 0x7e
+    jbe     .put
+.dot:
+    mov     al, '.'
+.put:
+    mov     [edi], al
+    inc     esi
+    inc     edi
+    dec     ecx
+    jnz     .c
+    mov     byte [edi], 0
+    mov     eax, g_co_out
+    call    co_print
+    pop     edi
+    pop     esi
+    ret
+
+; co_ptrs -- "coords ptrs #addr": scan FFXiMain.dll's image for dwords within
+; +/-0x400 of g_co_m3 and print "img+#rva -> #value" (up to 16 hits).
+co_ptrs:
+    pushad
+    call    co_k32_init
+    cmp     dword [g_k32_vq], 0
+    je      .done
+    push    ws_ffximain
+    call    [IAT_GetModuleHandleW]
+    test    eax, eax
+    jz      .done
+    mov     [g_co_m1], eax
+    mov     ecx, [eax+0x3c]
+    mov     ecx, [eax+ecx+0x50]
+    add     ecx, eax
+    mov     [g_co_m2], ecx            ; image end
+    mov     ebx, eax
+    mov     dword [g_co_i], 0
+.region:
+    cmp     ebx, [g_co_m2]
+    jae     .done
+    call    co_region
+    test    eax, eax
+    jz      .done
+    cmp     eax, 1
+    jne     .next
+    mov     esi, [g_mbi]
+    cmp     esi, ebx
+    jae     .s0
+    mov     esi, ebx
+.s0:
+    mov     edi, [g_co_rnext]
+    cmp     edi, [g_co_m2]
+    jbe     .s1
+    mov     edi, [g_co_m2]
+.s1:
+    sub     edi, 4
+.scan:
+    cmp     esi, edi
+    ja      .next
+    mov     eax, [esi]
+    sub     eax, [g_co_m3]
+    add     eax, 0x400
+    cmp     eax, 0x800
+    ja      .adv
+    push    esi
+    push    edi
+    mov     edi, g_co_out
+    push    esi
+    mov     esi, s_ptr_hit
+    call    co_strcpy
+    pop     esi
+    mov     eax, esi
+    sub     eax, [g_co_m1]
+    call    co_dbg_dw
+    mov     eax, [esi]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    pop     edi
+    pop     esi
+    inc     dword [g_co_i]
+    cmp     dword [g_co_i], 16
+    jae     .done
+.adv:
+    add     esi, 4
+    jmp     .scan
+.next:
+    mov     ebx, [g_co_rnext]
+    jmp     .region
+.done:
+    mov     edi, g_co_out
+    mov     esi, s_ptrs_done
+    call    co_strcpy
+    mov     eax, [g_co_i]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    popad
     ret
 
 ; co_dbg_dw -- eax=value, edi=dst: appends "#XXXXXXXX "
@@ -1880,6 +2401,118 @@ co_hook_update:
 .r:
     ret
 
+; =====================================================================
+;  Hide while the game's full-screen map is open.
+;  cave_mapgate replaces RenderImpl's `cmp byte [esi+0x238],0` (hook at
+;  0x10070bbc, followed by the stock `jz epilogue`): when the map window is
+;  open it returns with ZF set so the stock jz skips the whole minimap draw
+;  (and with it co_render, so the overlay is not drawn either); otherwise it
+;  performs the displaced compare.  Flags survive `ret`.
+; =====================================================================
+cave_mapgate:
+    pushad
+    mov     byte [g_co_mapopen], 0
+    cmp     byte [g_co_hidemap], 0
+    je      .skip
+    call    co_ffx_init
+    call    co_map_open
+    mov     [g_co_mapopen], al
+.skip:
+    popad
+    cmp     byte [g_co_mapopen], 0
+    jne     .hide
+    cmp     byte [esi+FLD_LOADED], 0     ; displaced instruction
+    ret
+.hide:
+    cmp     al, al                       ; ZF = 1 -> the stock jz takes the epilogue
+    ret
+
+; co_ffx_init -- once: g_co_ffx = FFXiMain.dll base when the guard bytes at
+; FFX_GUARD_RVA match this client (push "menu    mapframe"; mov ecx, manager),
+; else 0 (feature silently off).
+co_ffx_init:
+    cmp     byte [g_co_ffx_done], 0
+    jne     .r
+    push    ws_ffximain
+    call    [IAT_GetModuleHandleW]
+    test    eax, eax
+    jz      .r                           ; not loaded yet: retry next frame
+    mov     byte [g_co_ffx_done], 1
+    cmp     byte [eax+FFX_GUARD_RVA], 0x68
+    jne     .r
+    mov     ecx, [eax+FFX_GUARD_RVA+1]
+    sub     ecx, eax
+    cmp     ecx, FFX_NAME_RVA
+    jne     .r
+    cmp     byte [eax+FFX_GUARD_RVA+5], 0xb9
+    jne     .r
+    mov     ecx, [eax+FFX_GUARD_RVA+6]
+    sub     ecx, eax
+    cmp     ecx, FFX_MGR_RVA
+    jne     .r
+    mov     [g_co_ffx], eax
+.r:
+    ret
+
+; co_map_find -- eax = the "mapframe" menu object, or 0.  Walks the manager's
+; list the way the game's FindMenu (024edc10 in the dump) does: node -> next,
+; skip dead nodes, compare 16 bytes at [[item+4]+0x46] with the game's own
+; name constant.  Clobbers ebx, ecx, edx, esi.
+co_map_find:
+    mov     eax, [g_co_ffx]
+    test    eax, eax
+    jz      .none
+    mov     esi, eax
+    add     esi, FFX_NAME_RVA
+    mov     edx, [eax+FFX_MGR_RVA]       ; head node
+.loop:
+    test    edx, edx
+    jz      .none
+    cmp     byte [edx+MNODE_DEAD], 0
+    jne     .next
+    mov     ecx, [edx+MNODE_ITEM]
+    test    ecx, ecx
+    jz      .next
+    mov     ebx, [ecx+MENU_HDR]
+    test    ebx, ebx
+    jz      .next
+    mov     eax, [ebx+MHDR_NAME]
+    cmp     eax, [esi]
+    jne     .next
+    mov     eax, [ebx+MHDR_NAME+4]
+    cmp     eax, [esi+4]
+    jne     .next
+    mov     eax, [ebx+MHDR_NAME+8]
+    cmp     eax, [esi+8]
+    jne     .next
+    mov     eax, [ebx+MHDR_NAME+12]
+    cmp     eax, [esi+12]
+    jne     .next
+    mov     eax, ecx
+    ret
+.next:
+    mov     edx, [edx+MNODE_NEXT]
+    jmp     .loop
+.none:
+    xor     eax, eax
+    ret
+
+; co_map_open -- al = 1 when the map window is open.  Confirmed in game
+; (2026-10-21, `coords debug`): the mapframe object is created when the map
+; opens and destroyed when it closes (absent from the list while closed),
+; with state 0 and byte +0x6e = 0 while shown; so "exists and not closed".
+co_map_open:
+    call    co_map_find
+    test    eax, eax
+    jz      .no
+    cmp     dword [eax+MENU_STATE], 0xe
+    je      .no
+    mov     al, 1
+    ret
+.no:
+    xor     al, al
+    ret
+
 ; cave_unload -- called from FfxiDB::OnUnload (hook at 0x1006a476, displacing
 ; "mov word [ecx+0x380],0").  Deletes the overlay element through the text
 ; collection the same way the stock code deletes "__FFXIDB_MAP_LABEL__" a few
@@ -1900,7 +2533,6 @@ cave_unload:
     mov     dword [g_co_label], 0
     mov     dword [g_co_hk_update], 0
     mov     dword [g_co_hk_draw], 0
-    mov     byte [g_lt_init], 0          ; next load behaves like a fresh image
     pop     edx
     pop     ecx
     mov     word [ecx+0x380], 0          ; displaced instruction
@@ -1923,7 +2555,6 @@ co_ins_round: dd 0.0766129, 0.1532258, 0.0766129, 0.1532258       ; stock ring a
 co_ins_square: dd SQ_INS_T, SQ_INS_TB, SQ_INS_L, SQ_INS_LR         ; square art, measured by the patcher
 g_co_size:    dd 0x41400000              ; font size (FontSize, default 12.0)
 g_co_on:      db 0                        ; Coords enabled
-g_lt_init:    db 0                        ; cave_loadtex has run once
 g_co_gl:      db 0                        ; grid letter
 g_co_label:   dd 0                        ; text element
 g_co_x:       dd 0
@@ -1941,6 +2572,11 @@ g_co_ha:      dd CO_HA_CENTER             ; HAlign: 0 center / 1 left / 2 right
 g_co_hk_update: dd 0                      ; Hook.dll text element update routine (absolute, run-time)
 g_co_hk_draw:   dd 0                      ; Hook.dll text element draw routine (absolute, run-time)
 g_co_hook_on:   db 1                      ; "coords hook on|off": draw on top ourselves (1) or let the engine (0)
+g_co_hidemap:   db 1                      ; HideOnMap setting
+g_co_mapopen:   db 0                      ; this frame: the game map window is open (cave_mapgate)
+g_co_ffx_done:  db 0                      ; co_ffx_init ran against a loaded FFXiMain.dll
+align 4
+g_co_ffx:       dd 0                      ; FFXiMain.dll base when the guard matched, else 0
 align 4
 g_co_buf:     times 48 db 0
 co_pad:       dd 0x40800000              ; 4.0 px background border around the text
@@ -1965,6 +2601,7 @@ co_key_tab:   dd kd_enabled, 7, co_set_enabled
               dd kd_y, 1, co_set_y
               dd kd_valign, 6, co_set_valign
               dd kd_halign, 6, co_set_halign
+              dd kd_hideonmap, 9, co_set_hideonmap
               dd 0, 0, 0
 co_va_names:  dd s_bottom, s_top, s_center   ; indexed by g_co_va
 co_ha_names:  dd s_center, s_left, s_right   ; indexed by g_co_ha
@@ -1978,6 +2615,7 @@ kd_x:         db "X", 0
 kd_y:         db "Y", 0
 kd_valign:    db "VAlign", 0
 kd_halign:    db "HAlign", 0
+kd_hideonmap: db "HideOnMap", 0
 s_top:        db "top", 0
 s_bottom:     db "bottom", 0
 s_center:     db "center", 0
@@ -1998,18 +2636,45 @@ g_co_m3:      dd 0
 g_co_memdelay: dd 0                      ; frames until the delayed "coords mem" dump (0 = off)
 msg_mem_armed: db "FFXIDB: coords mem armed; open the map and wait.", 0
 ws_luacore:   dw __utf16__("LuaCore.dll"), 0
+ws_kernel32:  dw __utf16__("kernel32.dll"), 0
+s_VirtualQuery: db "VirtualQuery", 0
+s_CreateFileA:  db "CreateFileA", 0
+s_WriteFile:    db "WriteFile", 0
+s_CloseHandle:  db "CloseHandle", 0
+s_dumpimg:    db "dumpimg", 0
+s_dumppath:   db "C:\ffximain_dump.bin", 0
+s_dump_done:  db "co dumpimg: wrote C:\ffximain_dump.bin, base end: ", 0
+s_dump_fail:  db "FFXIDB: dumpimg failed (kernel32 lookup or CreateFile).", 0
+s_find:       db "find", 0
+s_ptrs:       db "ptrs", 0
+s_find_hit:   db "co find ", 0
+s_find_done:  db "co find: hits ", 0
+s_ptr_hit:    db "co ptrs img+", 0
+s_ptrs_done:  db "co ptrs: hits ", 0
+s_img:        db "img+", 0
+s_heap:       db "heap: ", 0
+align 4
+g_k32_vq:     dd 0                      ; kernel32!VirtualQuery
+g_k32_cf:     dd 0                      ; kernel32!CreateFileA
+g_k32_wf:     dd 0                      ; kernel32!WriteFile
+g_k32_ch:     dd 0                      ; kernel32!CloseHandle
+co_k32_tab:   dd s_VirtualQuery, g_k32_vq, s_CreateFileA, g_k32_cf, s_WriteFile, g_k32_wf, s_CloseHandle, g_k32_ch, 0, 0
+g_zero:       times 4096 db 0           ; zero page for unreadable gaps in dumpimg
+g_co_rnext:   dd 0                      ; end of the region VirtualQuery last described
+g_mbi:        times 28 db 0             ; MEMORY_BASIC_INFORMATION
 ws_ffximain:  dw __utf16__("FFXiMain.dll"), 0
 s_hook:       db "hook", 0
 s_dbg_el:     db "co dbg: el vt upd drw hook: ", 0
 s_dbg_fl:     db "co dbg: alive vis e0-e3 tw th lx ly dev tex: ", 0
 s_dbg_pl:     db "co dbg: px py w h ew eh: ", 0
 s_dbg_fr:     db "co dbg: fx fy ppu fw fh dev va cy on: ", 0
+s_dbg_map:    db "co dbg: ffx map 10 34 6e 70 75 focus hide open: ", 0
 msg_hook_on:  db "FFXIDB: coords drawn by the cave (hook on).", 0
 msg_hook_off: db "FFXIDB: coords drawn by the engine (hook off).", 0
 s_colon:      db ": ", 0
 g_co_empty:   db 0
 msg_hdr:      db "FFXIDB coords:", 0
-msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign.", 0
+msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap.", 0
 msg_bad:      db "FFXIDB: invalid value for that coords setting.", 0
 g_co_out:     times 256 db 0             ; chat line being built
 g_co_val:     times 80 db 0              ; one setting as text
@@ -2040,7 +2705,7 @@ co_help:
     db "    \cs(255,255,255)drn|delete-range <radius>\cr - Deletes a previously defined range.", 10
     db "    \cs(255,255,255)tl|target-line\cr - Toggles target line visibility on the minimap.", 10
     db "    \cs(255,255,255)sq|square\cr - Toggles the square minimap frame.", 10
-    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign."
+    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

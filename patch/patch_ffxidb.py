@@ -42,6 +42,7 @@ HOOKS = {
     0x1006a476: (bytes.fromhex('66c781800300000000'),       'call5', 'cave_unload'),   # OnUnload (delete overlay element)
     0x1003b3eb: (bytes.fromhex('8b4f1885c90f8427010000'),   'jmp5',  'co_load_hook'),  # settings section loader (<Coords> block)
     0x100239e2: (bytes.fromhex('8985bcfdffff'),             'call5', 'cave_save'),     # full settings rewrite (<global> created)
+    0x10070bbc: (bytes.fromhex('80be3802000000'),           'call5', 'cave_mapgate'),  # RenderImpl 'map loaded' check: skip the draw while the game map is open
 }
 # help text: the stock copies 0x43f bytes from .rdata 0x100ad5f8 with
 # `mov ecx,0x10f; rep movsd; movsw; movsb` at two sites (OnLoad 0x1006a3d8..,
@@ -233,7 +234,7 @@ def assemble(cave_va, image_base, png_frame, png_mask):
                 syms[m.group(2)] = int(m.group(1), 16)
         for need in ('cave_apply', 'cave_command', 'cave_loadtex', 'tramp_mask',
                      'tramp_frame', 'cave_dotclip', 'co_render', 'co_create', 'cave_unload',
-                     'co_load_hook', 'cave_save', 'co_help', 'co_help_end'):
+                     'co_load_hook', 'cave_save', 'cave_mapgate', 'co_help', 'co_help_end'):
             if need not in syms:
                 die('symbol %s missing from map' % need)
         return bindata, syms

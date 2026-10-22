@@ -37,7 +37,7 @@ python3 -I patch/patch_ffxidb.py /path/to/FFXIDB.dll \
     out/square_frame.png out/square_mask.png out/FFXIDB.dll
 ```
 
-A successful run prints `verify: 10/10 hooks reach their cave labels; 10 help
+A successful run prints `verify: 11/11 hooks reach their cave labels; 10 help
 sites patched; .sqmod present; N cave relocations`. The patcher assembles `patch/cave.asm` with NASM at the new section's
 load address, wires every hook against the assembled symbol map, and checks each
 edit against the exact original bytes it replaces before writing anything.
@@ -57,7 +57,7 @@ Launch, and enable features from the Windower console:
 - `//ffxidb coords` (or `co`) — show every overlay setting;
   `//ffxidb coords <setting>` shows one, `//ffxidb coords <setting> <value>`
   sets it, applies it and saves. Settings: `enabled`, `font`, `fontsize`,
-  `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`. The stock `//ffxidb` help now
+  `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`. The stock `//ffxidb` help now
   lists both commands.
 
 Revert: `cp /path/to/FFXIDB.dll.orig /path/to/plugins/FFXIDB.dll`.

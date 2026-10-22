@@ -112,6 +112,26 @@ the element up with collection vtbl `0x08` Get(name) (stock FFXIDB uses vtbl
 their background box, are drawn by the engine **before** plugin `OnRender`, so
 anything a plugin draws in `RenderImpl` lands on top of them.
 
+## FFXiMain menus (client of 2026-10-21; RVAs from a live image dump)
+
+The on-disk `FFXiMain.dll` is packed (`.text` has no raw data; the code sits
+in the `POL1` section until the loader unpacks it), so these came from
+`//ffxidb coords dumpimg`, which writes the live image RVA-indexed.
+
+| what | RVA / offset | notes |
+|---|---|---|
+| menu manager singleton | `0x621838` (`.data`) | `+0` head node of the menu list, `+0x54` focused menu, `+0x58` previous focus (`024ee850` SetFocus) |
+| menu name constants | `.rdata` `0x3502e8..` | 16-byte padded, e.g. `menu    mapframe` at `0x35d2c0` = the full-screen map window; `menu    frames`, `menu    comwin`, … |
+| FindMenu | `024edc10` | thiscall(mgr, key): walk the list, `memcmp([[item+4]+0x46], key, 16)` |
+| list node | `+0` next, `+0x10` menu object, `+0x14` byte "dead" (skipped) | iterators `024b6500` (head) / `024b6520` (next); a second list uses `+4`/`024b6510`/`024b6550` |
+| menu object (0xd4 bytes) | `+4` header (name at `+0x46`), `+0x10` state (`0xe` = closed), `+0x34` flags, `+0x6e` byte (0 while the window is shown), `+0x70`, `+0x75`, `+0x99` | the object exists only while its window is open: created by `024ee350`, freed by `024ee8a0` |
+| Show by name | `024ee910` | thiscall(mgr, name): key → FindMenu → `024ee790(menu, 1)` |
+| Open/close by name | `024ee350` | thiscall(mgr, name, flag, x): creates the 0xd4 object when missing |
+| guard bytes | `0x0b25b4` | `68 <name VA> B9 <mgr VA> E8 …` (push "menu    mapframe"; mov ecx, manager; call Show) — the cave checks these before using any of the above |
+
+The LuaCore `menu_open` structure (`[[LuaCore+0x1ca420]+0x38]`, byte `+0x74`)
+is a different, heap-allocated object and carries no name.
+
 ## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
 
 The element object behind the vtable above lives in Hook.dll (vtable at RVA

@@ -53,7 +53,15 @@ appearance/offset settings (`Font`, `FontSize`, `TextColor`, `BackgroundColor`,
 then restructured into a nested `<Coords>` block with a full command surface
 (see **Config surface** below).
 
-**2026-10-21 (latest): vertical placement reworked.** `Y` is now a signed
+**2026-10-21 (latest):** VAlign/HAlign placement against the visible frame
+line, overlay drawn after the map via Hook.dll's element routines, settings
+persistence fixed, square frame kept across `//load`, and the minimap +
+overlay hidden while the game's full-screen map is open (`HideOnMap`) — all
+verified in game. Diagnostic subcommands (`debug`, `mem`, `find`, `ptrs`,
+`dumpimg`, `hook`) remain for future reverse engineering. Earlier status
+notes follow for history.
+
+**2026-10-21: vertical placement reworked.** `Y` is now a signed
 offset from a frame edge picked by the new `VAlign` setting; see "Vertical
 placement" under Remaining slices. First in-game run: (1) `y -1` was
 rejected as an invalid value although the parser accepts `-1` by inspection
@@ -188,7 +196,7 @@ Missing keys read as empty → defaults, so nothing needs to be in the XML.
 screen: the stock `OnUnload` (`1006a470`) deletes only `__FFXIDB_MAP_LABEL__`
 through the text collection's `0x10` Delete(name). `cave_unload` (hook at
 `1006a476`, call5 over the 9-byte `mov word [ecx+0x380],0`) deletes
-`__FFXIDB_COORDS__` the same way, clears `g_co_label` and `g_lt_init`, then
+`__FFXIDB_COORDS__` the same way, clears `g_co_label` (and, until the reload fix below, `g_lt_init`), then
 replays the displaced store and restores `eax = [this+0x378]` for the stock
 code. The hook was placed there rather than on the `push "__FFXIDB_MAP_LABEL__"`
 because that push's imm32 carries a stock base relocation; overwriting it with
@@ -266,6 +274,7 @@ Everything lives under one `<Coords>` block in `settings/FFXIDB.xml`
 | `Y` | signed int, `|Y| ≤ 16383` | `0` | px offset of the background box from the `VAlign` frame edge; positive moves into the frame (down for `center`). See "Vertical placement" |
 | `VAlign` | `top` / `bottom` / `center` | `bottom` | which frame edge `Y` is measured from |
 | `HAlign` | `left` / `right` / `center` | `center` | which frame edge `X` is measured from |
+| `HideOnMap` | bool | `true` | skip drawing the minimap and overlay while the game's full-screen map is open |
 
 Commands (`coords` or `co`; setting names are case-insensitive, values after
 the setting are joined with spaces so `font Segoe UI` works):
@@ -312,6 +321,77 @@ drops it one pixel, `valign top` puts it flush with the top edge and
 `valign center` centres it (if any of these are off by exactly 4 px see the
 assumption under "Vertical placement"); `//ffxidb` shows the two new help
 lines; `//unload`/`//load` re-reads the block.
+
+## Hide while the main map is open (DONE 2026-10-21, verified in game)
+
+Goal: skip drawing the minimap and the overlay while the game's full-screen
+map is open. Windower's `get_info().menu_open` comes from a game structure
+LuaCore locates: `[[LuaCore+0x1ca420]+0x38]` → structure, byte `+0x74` =
+any menu open. Confirmed with `coords mem` (map closed vs open: `+0x74`
+0 → 1, `+0x50` 0 → 0x100; the structure sat at `0x082CE148`, a heap
+address, FFXiMain at `0x02390000`). The 0x100 bytes hold no menu name, so
+the map still has to be told apart from other menus. FFXI keeps the active
+menu's name as a 16-byte string of the form `menu    map     ` (Ashita
+tooling reads it); finding where is the next step.
+
+Diagnostic subcommands (unlisted, not persisted, Windower console works with
+the map open):
+
+- `coords mem` — bases of LuaCore/FFXiMain, LuaCore's context, the menu
+  structure, and 0x100 bytes of it; `coords mem <frames>` fires it from the
+  render loop N frames later; `coords mem #hexaddr` dumps any address.
+- `coords find` — scans every committed readable page (VirtualQuery via
+  GetProcAddress) for `menu    ` and prints up to 12 hits with 32 bytes of
+  text; hits inside FFXiMain's image show their RVA (`img+`), others `heap`.
+  Freezes the game for a second or two.
+- `coords dumpimg` — writes FFXiMain.dll's live, unpacked image to
+  `C:\ffximain_dump.bin` in the bottle (RVA-indexed, unreadable pages as
+  zeros) for offline disassembly; the on-disk DLL is packed (`.text` has no
+  raw data, the code lives in the `POL1` section until the loader unpacks
+  it), so this is the only way to read the menu code. First `coords find`
+  run (2026-10-21) hit only FFXiMain's `.rdata` string table at RVA
+  `0x35xxxx`: `menu    chdummy `, `menu    ok      `, … `menu    mapframe`
+  — the map window's menu is **`mapframe`**; the live state is presumably a
+  pointer to one of these constants (identical output map open/closed).
+- `coords ptrs #hexaddr` — scans FFXiMain's image for dwords within ±0x400
+  of the address (to find a static pointer to a heap object); prints
+  `img+rva -> value`.
+
+**Reload fix (2026-10-21):** `//unload`/`//load ffxidb` came back round
+because `cave_loadtex` reset the square flag on the first map load after a
+load (a leftover guard against an uninitialised `+0x383`), undoing the value
+`ApplySettings` had just read from the file; square only returned at the
+next zone, when the zone-in path re-applied settings. The reset and
+`g_lt_init` are gone: `ApplySettings` runs from `OnSettingsLoaded` before
+anything is drawn, so the flag is always set before the first frame.
+
+**Located (2026-10-21, from the image dump):** the game's menu manager is a
+static singleton at FFXiMain RVA `0x621838` whose first dword heads a list
+of menu objects; each object's header (`+4`) holds the 16-byte name at
+`+0x46`, and the map window is `menu    mapframe` (constant at RVA
+`0x35d2c0`). Full table in plugin-internals.md "FFXiMain menus". Built as
+`cave_mapgate` (hook on RenderImpl's `cmp byte [esi+0x238],0` at
+`0x10070bbc`): walks the list each frame (`co_map_find`), and when the
+mapframe object exists with state ≠ 0xe and byte `+0x6e` set, returns with
+ZF set so the stock `jz` skips the whole draw (minimap, dots and, since
+`co_render` sits inside, the overlay). Guarded by `co_ffx_init` (the
+`push name; mov ecx,mgr` bytes at RVA `0xb25b4` must match) and by the
+`HideOnMap` setting. Verified with `coords debug`'s fifth line (`ffx map 10
+34 6e 70 75 focus hide open`): map closed → the mapframe object is not in
+the list at all; map open → object present, state `0`, flags `0x20042`,
+`+0x6e`/`+0x70`/`+0x75` all `0`, and the manager's focus points at a
+*different* object (a sub-panel), so focus must not be used. The test is
+therefore "object present and state ≠ 0xe" (the first build also required
+`+0x6e ≠ 0`, which is wrong). Verified in game: the minimap, dots and overlay
+disappear while the map is open and return when it closes;
+`//ffxidb coords hideonmap off` disables it.
+
+Earlier plan, superseded: if it is at a fixed RVA, read it directly
+from the FFXiMain base each frame; if it is on the heap, follow the static
+pointer found by `ptrs`. Then RenderImpl's hook (`co_render`) and the map
+draw need a gate: the cleanest is a hook at the top of `RenderImpl`
+(`10070bbc`, the `+0x238` loaded check) that jumps to the epilogue when the
+map menu is open, plus hiding the overlay element.
 
 ## Code map
 

@@ -9,9 +9,13 @@ Current features (both **off by default** — a patched plugin looks stock until
 enabled):
 
 - **Square minimap mode** — `//ffxidb square`. Complete.
+- **Hide on the main map** — the minimap and overlay are skipped while the
+  game's full-screen map is open (`//ffxidb coords hideonmap off` to keep
+  them). Detected through the game's own menu list; see
+  docs/plugin-internals.md "FFXiMain menus".
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
-  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`), `//ffxidb coords
+  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`), `//ffxidb coords
   <setting> <value>` sets one; they persist as a `<Coords>` block in
   `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
 
