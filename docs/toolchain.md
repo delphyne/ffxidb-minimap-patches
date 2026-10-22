@@ -184,3 +184,24 @@ with a DWARF-2 mingw (MSYS2's `mingw-w64-i686-toolchain`, Fedora's
 The brew mingw-w64 is still useful: `tools/smoke_test.sh` compiles a small C
 program with it (SJLJ is fine for C) and runs it with the Lumoria flatpak's
 `wine` to check that the DLL loads in a real 32-bit process.
+
+On macOS with CrossOver, point the script at the bottle's Wine instead. With
+a wrapper such as
+
+```sh
+#!/bin/sh
+export WINEDEBUG=-all
+exec "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/CrossOver-Hosted Application/wine" --bottle ffxi "$@"
+```
+
+(CrossOver's `wine` converts the native `.exe` path itself; do not use
+`--cx-app`, which wants a path relative to the bottle's drive), run
+
+```sh
+WINE_CMD=/path/to/cxwine.sh \
+STAGE_DIR="$HOME/Library/Application Support/CrossOver/Bottles/ffxi/drive_c/ffxidb_smoke" \
+tools/smoke_test.sh
+```
+
+Also note that brew's `rustup` is keg-only: put `/opt/homebrew/opt/rustup/bin`
+and `~/.cargo/bin` (where `cargo install cargo-zigbuild` lands) on `PATH`.

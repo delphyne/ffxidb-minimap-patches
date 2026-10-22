@@ -15,7 +15,7 @@ pub mod this {
     pub const UI_SCALE: u32 = 0x0c4; // f32, back-buffer px per UI unit
     pub const MASK_SPRITE: u32 = 0x0dc; // 11-dword sprite; dword 0 = texture
     pub const FRAME_SPRITE: u32 = 0x108;
-    pub const TEX_FACTORY: u32 = 0x210; // {[0] factory, [8] device}
+    pub const TEX_FACTORY: u32 = 0x210; // POINTER to a holder {[0] factory, [8] device}
     pub const CORE: u32 = 0x230; // core/render context
     pub const MAP_LOADED: u32 = 0x238; // byte
     pub const CORE_UNLOAD: u32 = 0x378; // the copy of the core pointer OnUnload uses
@@ -37,7 +37,7 @@ pub mod rva {
     pub const SETTINGS_NODE: u32 = 0x014600; // thiscall(tree, &std::string key) -> node
     pub const GET_BOOL: u32 = 0x0262d0; // thiscall(node) -> al
     pub const SET_BOOL: u32 = 0x026170; // thiscall(node, &bool)
-    pub const SPRITE_CREATE: u32 = 0x0675a0; // cdecl(out, device, factory, decoder)
+    pub const SPRITE_CREATE: u32 = 0x0675a0; // stdcall(out, device, factory, decoder): ends in `ret 0x10`
     pub const SPRITE_STORE: u32 = 0x0677e0; // thiscall(dest, &tmp)
     pub const MAP_COORDS: u32 = 0x022620; // thiscall(core+0x10, float out[2], entity)
     pub const SAVE_ALL: u32 = 0x0238d0; // thiscall(tree): rewrite settings/FFXIDB.xml

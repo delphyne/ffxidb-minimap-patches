@@ -27,9 +27,10 @@ enabled):
   grid cell L-N, twice for two cells far apart (or `mapcal` with the
   pointer on your own marker). `//ffxidb coords followonmap off` disables it.
   **Work in progress:** the calibration assumes a fixed view, but the
-  game's map can be panned and zoomed, so the numbers are only right in the
-  view that was calibrated; reading the live view from the game is the next
-  step (HANDOFF-coords.md, "NEXT: pointer coordinates").
+  game's map opens already zoomed and panned and can be re-panned and
+  zoomed, so the numbers are only right in the view that was calibrated;
+  reading the live view from the game is the next step (HANDOFF-coords.md,
+  "NEXT: pointer coordinates").
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords

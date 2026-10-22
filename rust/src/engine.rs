@@ -78,7 +78,10 @@ fn cstr(s: &str) -> Vec<u8> {
 // Stock FFXIDB helpers are MSVC thiscall (ecx = this, rest on the stack,
 // callee cleans). Engine/Hook.dll interface methods are stdcall with the
 // object as the first stack argument ("push args, push object last").
-// `sprite_create` is cdecl.
+// `sprite_create` is stdcall too (it ends in `ret 0x10`; the old shim's
+// `add esp, 0x10` after it was wrong and only survived behind a
+// `mov esp, ebp` epilogue). Declaring it cdecl here popped 16 bytes twice
+// per map load and returned `map_loaded` into garbage (2026-10-22).
 
 type ThisCall0 = unsafe extern "thiscall" fn(this: u32);
 type SettingsNodeFn = unsafe extern "thiscall" fn(tree: u32, key: *const SsoString) -> u32;
@@ -87,7 +90,7 @@ type SetBoolFn = unsafe extern "thiscall" fn(node: u32, value: *const u8);
 type MapCoordsFn =
     unsafe extern "thiscall" fn(mapdata: u32, out: *mut [f32; 2], entity: u32) -> *mut f32;
 type SpriteCreateFn =
-    unsafe extern "C" fn(out: *mut u32, device: u32, factory: u32, decoder: u32) -> *mut u32;
+    unsafe extern "system" fn(out: *mut u32, device: u32, factory: u32, decoder: u32) -> *mut u32;
 type SpriteStoreFn = unsafe extern "thiscall" fn(dest: *mut u32, tmp: *mut u32) -> *mut u32;
 type XmlCtorFn = unsafe extern "thiscall" fn(temp: *mut u8, text: *const u8) -> *mut u8;
 type XmlInsertFn = unsafe extern "thiscall" fn(parent: u32, node: *const u8) -> u32;
@@ -231,7 +234,13 @@ impl<'a> RealHost<'a> {
         if !art::HAVE_ART {
             return;
         }
-        let holder = self.this + fld::TEX_FACTORY;
+        // `this + TEX_FACTORY` holds a POINTER to the holder struct
+        // {[0] factory, [8] device}; the stock code (and the old shim) read
+        // `[[this+0x210]]`, not `[this+0x210]`.
+        let holder = rd32(self.this + fld::TEX_FACTORY);
+        if holder == 0 {
+            return;
+        }
         let factory = rd32(holder);
         let device = rd32(holder + 8);
         if factory == 0 {

@@ -72,7 +72,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0xdc` | circular mask sprite (11-dword struct) |
 | `+0x108` | ring frame sprite |
 | `+0x160`/`+0x18c`/`+0x1b8`/`+0x1e4` | dot sprites (res 104/105/106/103) |
-| `+0x210` | texture factory `{[0]=factory, [8]=device, vtbl+0x38/+0x40}` |
+| `+0x210` | **pointer to** the texture-factory holder: `holder = [this+0x210]`, `factory = [holder]`, `device = [holder+8]`; factory vtbl `+0x38` = create decoder, decoder vtbl `+0x40` = init from memory, `+0x08` = release |
 | `+0x230` | core/render context (also reaches the text manager) |
 | `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook) |
 | `+0x239`/`+0x23a` | zone-changed / map-ready flags; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load |
@@ -80,6 +80,13 @@ map loads (and textures/label are created) **before** settings are applied.
 
 Each sprite is a 44-byte (`0x2c`) struct; its dword[0] is the texture bound via
 `SetTexture`.
+
+Sprite construction (the path resources 101..106 take): `FUN_100675a0`
+`sprite_create(out, device, factory, decoder)` is **stdcall** (`ret 0x10`;
+the stock callers do no cleanup after it), `FUN_100677e0`
+`sprite_store(ecx=dest, &tmp)` is thiscall (`ret 4`). Decoder: factory vtbl
+`+0x38` create(factory, &decoder), decoder vtbl `+0x40` init(decoder, ptr,
+len), `+0x08` release(decoder), all stdcall.
 
 ## Device (at `this+0xd8`) methods
 

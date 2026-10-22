@@ -7,14 +7,38 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-22, later: the Rust hybrid is verified in game.** Two crashes on
+the first launch, both in `map_loaded` code that had never executed in the
+port: (1) `this+0x210` is a *pointer to* the texture-factory holder, not the
+holder (one indirection dropped in the port; offsets.rs/plugin-internals.md
+now say so); (2) the stock `sprite_create` (`0x100675a0`) is stdcall (`ret
+0x10`), not cdecl as the old shim's comment claimed — the shim's `add
+esp,0x10` was masked by its `mov esp,ebp` epilogue, the Rust cdecl
+declaration was not, and `map_loaded` returned into garbage with ESP 32
+bytes high. Every stock RVA in offsets.rs was then checked against its `ret
+imm` in the stock DLL; all match. After the fixes: launch, square mode,
+overlay placement, `coords` setting changes + save, zoning, and `//load
+ffxidb` all work. **`mapcal` ran for the first time:** on Western Adoulin
+with the map zoomed in and panned (visible rows 5–12, image ~2000 px tall,
+top 515 px above the screen) two corner samples (D-8, I-10) gave `MapX
+MapY MapW MapH = 1 -515 1924 2023`. The 512 px image is square, so W≠H by
+5% is sample error: the fit is per axis and the samples were only two rows
+apart. Cheap improvement not yet done: fit one uniform scale (the game
+never stretches the image) in `mapcal.rs`. Still unanswered, and needed
+for the live-view work: what the overlay reads when hovering a known cell
+in that calibrated view; how pan/zoom are driven (keys/drag/wheel, fixed
+steps?), and whether a whole-image fitted view exists. The screenshot
+confirms the default/first view is already zoomed and panned, so a static
+rect is only ever right for one view.
+
 **2026-10-22: ported to the Rust hybrid (branch `rust-hybrid`).** All
 overlay, square-mode, settings, command and map-gate logic moved from
 `patch/cave.asm` (3,100 lines) into `rust/` (`ffxidb_rs.dll`), with unit
 tests for every piece that needed an in-game fix before (UI-scale layout,
 the TinyXML text-vs-comment save, Shift-JIS dashes, the frame insets, the
 menu walk). The cave is now a 440-line shim. Behaviour is meant to be
-identical; **the hybrid build has not yet been run in game** — that is the
-next test (see "Code map" for where things live now, and
+identical; the hybrid build was first run in game later the same day (see
+the note above; see "Code map" for where things live now, and
 docs/architecture.md for the split).
 
 **2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed and
@@ -34,9 +58,9 @@ unknown (no backtrace; Lumoria log keeping is now on), and one on alt-tab
 with the current build.
 
 **Resume at "NEXT: pointer coordinates on the full-screen map (pan/zoom)"
-below (2026-10-21).** Everything through the pointer-follow plumbing and
-the `mapcal` stopgap is built and installed; pointer-follow is verified in
-game (box tracks the pointer), `mapcal` is untried; the open
+below (2026-10-22).** Everything through the pointer-follow plumbing and
+the `mapcal` stopgap is built, installed and run in game (Rust hybrid);
+`mapcal` works but is only as good as its two samples; the open
 problem is reading the map's live pan/zoom view from FFXiMain. The notes
 that follow are the running history, oldest first.
 
