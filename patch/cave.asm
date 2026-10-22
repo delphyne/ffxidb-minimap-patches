@@ -57,6 +57,9 @@ org CAVE_VA
 %define XML_TYPE_TEXT     4                 ; TiXmlNode::NodeType at +0x14 (1 element, 2 comment, 4 text)
 %define STR_CONSOLAS      STOCK(0x0ad074)   ; "Consolas" (stock .rdata, first entry of the engine font list)
 %define STR_ARIAL         STOCK(0x0ad080)   ; "Arial"    (its fallback)
+%define IAT_GetModuleHandleW STOCK(0x0840ac) ; kernel32!GetModuleHandleW import slot (stdcall, 1 arg)
+%define LC_CTX_RVA        0x1ca420          ; LuaCore.dll: its context object pointer (get_info reads
+                                            ; menu_open from [[ctx+0x38]+0x74]; see "coords mem")
 
 ; ---- object field offsets ----
 %define FLD_FACT   0x210
@@ -249,8 +252,31 @@ cave_command:
     test    al, al
     jnz     .co_hook
 .co_nk2:
+    cmp     edx, 3
+    jne     .co_nk3
+    mov     edi, s_mem
+    mov     ecx, 3
+    call    co_ieq
+    test    al, al
+    jnz     .co_mem
+.co_nk3:
     mov     eax, msg_unknown
     call    co_print
+    jmp     R_cmd_done
+.co_mem:
+    cmp     dword [ebp-0x30], 2
+    jbe     .co_mem_now
+    call    co_join                   ; "mem <frames>": dump from the render loop that many frames later
+    mov     eax, g_co_join
+    call    co_parse_int
+    test    eax, eax
+    js      .co_bad
+    mov     [g_co_memdelay], eax
+    mov     eax, msg_mem_armed
+    call    co_print
+    jmp     R_cmd_done
+.co_mem_now:
+    call    co_memdump
     jmp     R_cmd_done
 .co_hook:
     cmp     dword [ebp-0x30], 2
@@ -1293,6 +1319,74 @@ co_debug:
     call    co_print
     ret
 
+; co_memdump -- "coords mem": prints the LuaCore.dll and FFXiMain.dll bases,
+; LuaCore's context and the game menu structure it reads menu_open from,
+; then 0x100 bytes of that structure as hex dwords (8 lines of 8).  A
+; reverse-engineering aid for finding the active-menu name.
+co_memdump:
+    push    ws_luacore
+    call    [IAT_GetModuleHandleW]
+    mov     [g_co_m0], eax               ; LuaCore base
+    push    ws_ffximain
+    call    [IAT_GetModuleHandleW]
+    mov     [g_co_m1], eax               ; FFXiMain base
+    xor     eax, eax
+    mov     [g_co_m2], eax
+    mov     [g_co_m3], eax
+    mov     eax, [g_co_m0]
+    test    eax, eax
+    jz      .hdr
+    mov     eax, [eax+LC_CTX_RVA]
+    mov     [g_co_m2], eax               ; ctx
+    test    eax, eax
+    jz      .hdr
+    mov     eax, [eax+0x38]
+    mov     [g_co_m3], eax               ; menu structure
+.hdr:
+    mov     edi, g_co_out
+    mov     esi, s_mem_hdr
+    call    co_strcpy
+    mov     eax, [g_co_m0]
+    call    co_dbg_dw
+    mov     eax, [g_co_m1]
+    call    co_dbg_dw
+    mov     eax, [g_co_m2]
+    call    co_dbg_dw
+    mov     eax, [g_co_m3]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    mov     esi, [g_co_m3]
+    test    esi, esi
+    jz      .r
+    mov     dword [g_co_i], 0
+.line:
+    mov     edi, g_co_out
+    push    esi
+    mov     esi, s_mem_ln
+    call    co_strcpy
+    pop     esi
+    mov     eax, [g_co_i]
+    call    co_dbg_dw                    ; offset of this line
+    mov     ecx, 8
+.dw:
+    push    ecx
+    mov     eax, [esi]
+    call    co_dbg_dw
+    add     esi, 4
+    pop     ecx
+    dec     ecx
+    jnz     .dw
+    push    esi
+    mov     eax, g_co_out
+    call    co_print
+    pop     esi
+    add     dword [g_co_i], 32
+    cmp     dword [g_co_i], 0x100
+    jb      .line
+.r:
+    ret
+
 ; co_dbg_dw -- eax=value, edi=dst: appends "#XXXXXXXX "
 co_dbg_dw:
     call    co_hex8
@@ -1564,12 +1658,17 @@ co_build:
 ; co_render's pushad after GetSize/GetExtents, so eax is free.
 ;
 ; Vertical: the box (the element's background, g_co_eh tall from GetExtents)
-; is anchored to the rendered frame quad.  RenderImpl draws that quad from
-; (this+0, this+4) with size (ppu*this+0xa0, ppu*this+0xa4) px: the
-; [esp+8]/[esp+0x10] locals stored at 10070d04/10070d2c and used for the
-; frame vertices at 10071246 (the same quad carries the square frame).  Both
-; the quad and the box cover pixel rows [y, y+h), so "bottom rows coincide"
-; is py + eh == top + H.  Y is a signed pixel offset from the chosen edge:
+; is anchored to the VISIBLE frame.  RenderImpl draws the frame texture over
+; the quad from (this+0, this+4) with size (ppu*this+0xa0, ppu*this+0xa4) px
+; (the [esp+8]/[esp+0x10] locals stored at 10070d04/10070d2c, vertices at
+; 10071246), but the art has transparent margins and a faint outer glow: the
+; solid navy line (alpha >= 200) spans rows/cols 19..228 of 248 in the stock
+; ring and 19..229 in the square art (measured by the patcher), so the
+; visible frame is the quad inset by those fractions of its size: the
+; co_ins_* tables hold (top, top+bottom, left, left+right) fractions, chosen
+; by the square flag.  Both the quad and the box cover pixel rows [y, y+h),
+; so "bottom rows coincide" is py + eh == top' + H'.  Y is a signed pixel
+; offset from the chosen edge:
 ;   bottom  box bottom = frame bottom - Y   (Y > 0 moves it up, into the frame)
 ;   top     box top    = frame top    + Y   (Y > 0 moves it down, into the frame)
 ;   center  box centre = frame centre + Y   (Y > 0 moves it down)
@@ -1582,9 +1681,20 @@ co_build:
 ;   right   box right  = frame right - X   (X > 0 moves it left, into the frame)
 ;   center  box centre = frame centre + X  (X > 0 moves it right)
 co_position:
+    mov     edx, co_ins_round            ; edx = inset table for the whole routine (eax is reused below)
+    test    byte [esi+FLD_FLAG], 1
+    jz      .ins
+    mov     edx, co_ins_square
+.ins:
     movss   xmm1, [esi+8]                ; pixels-per-unit
-    mulss   xmm1, [esi+0xa4]             ; * frame height (units) = H px
-    movss   xmm0, [esi+4]                ; frame top (screen Y)
+    mulss   xmm1, [esi+0xa4]             ; * frame height (units) = quad H px
+    movss   xmm0, [esi+4]                ; quad top (screen Y)
+    movss   xmm5, xmm1
+    mulss   xmm5, [edx]                  ; top margin px
+    addss   xmm0, xmm5                   ; visible top
+    movss   xmm5, xmm1
+    mulss   xmm5, [edx+4]                ; top + bottom margins px
+    subss   xmm1, xmm5                   ; visible height H'
     cvtsi2ss xmm3, dword [g_co_cy]       ; Y offset (signed)
     mov     eax, [g_co_va]
     cmp     eax, CO_VA_TOP
@@ -1606,8 +1716,14 @@ co_position:
 .y_done:
     movss   [g_co_py], xmm0
     movss   xmm1, [esi+8]                ; pixels-per-unit
-    mulss   xmm1, [esi+0xa0]             ; * frame width (units) = W px
-    movss   xmm2, [esi]                  ; frame left (screen X)
+    mulss   xmm1, [esi+0xa0]             ; * frame width (units) = quad W px
+    movss   xmm2, [esi]                  ; quad left (screen X)
+    movss   xmm5, xmm1
+    mulss   xmm5, [edx+8]                ; left margin px
+    addss   xmm2, xmm5                   ; visible left
+    movss   xmm5, xmm1
+    mulss   xmm5, [edx+12]               ; left + right margins px
+    subss   xmm1, xmm5                   ; visible width W'
     cvtsi2ss xmm3, dword [g_co_cx]       ; X offset (signed)
     mov     eax, [g_co_ha]
     cmp     eax, CO_HA_LEFT
@@ -1633,6 +1749,13 @@ co_position:
 ; co_render -- per-frame update, hooked into RenderImpl at 0x10071667. esi=this
 co_render:
     pushad
+    cmp     dword [g_co_memdelay], 0     ; "coords mem <frames>" countdown
+    je      .nomem
+    dec     dword [g_co_memdelay]
+    jnz     .nomem
+    mov     [g_co_this], esi
+    call    co_memdump
+.nomem:
     cmp     byte [g_co_on], 0
     je      .hide
     mov     eax, [g_co_label]
@@ -1795,6 +1918,9 @@ str_sq:       db "sq", 0
 
 ; --- coordinate overlay state/constants ---
 co_half:      dd 0x3f000000              ; 0.5
+; visible-frame margins as fractions of the quad: top, top+bottom, left, left+right
+co_ins_round: dd 0.0766129, 0.1532258, 0.0766129, 0.1532258       ; stock ring art (res 101): solid line rows/cols 19..228 of 248 -> 19/248, 38/248
+co_ins_square: dd SQ_INS_T, SQ_INS_TB, SQ_INS_L, SQ_INS_LR         ; square art, measured by the patcher
 g_co_size:    dd 0x41400000              ; font size (FontSize, default 12.0)
 g_co_on:      db 0                        ; Coords enabled
 g_lt_init:    db 0                        ; cave_loadtex has run once
@@ -1862,6 +1988,17 @@ s_false:      db "false", 0
 s_on:         db "on", 0
 s_off:        db "off", 0
 s_debug:      db "debug", 0
+s_mem:        db "mem", 0
+s_mem_hdr:    db "co mem: luacore ffximain ctx menu: ", 0
+s_mem_ln:     db "co mem ", 0
+g_co_m0:      dd 0
+g_co_m1:      dd 0
+g_co_m2:      dd 0
+g_co_m3:      dd 0
+g_co_memdelay: dd 0                      ; frames until the delayed "coords mem" dump (0 = off)
+msg_mem_armed: db "FFXIDB: coords mem armed; open the map and wait.", 0
+ws_luacore:   dw __utf16__("LuaCore.dll"), 0
+ws_ffximain:  dw __utf16__("FFXiMain.dll"), 0
 s_hook:       db "hook", 0
 s_dbg_el:     db "co dbg: el vt upd drw hook: ", 0
 s_dbg_fl:     db "co dbg: alive vis e0-e3 tw th lx ly dev tex: ", 0

@@ -217,7 +217,16 @@ rectangle, measured each frame with vtbl `0x30` GetExtents into
 | `center` | box centred on the frame's vertical midpoint | one px lower | one px higher |
 
 `co_position`: `py = top + Y` (top), `top + H - eh - Y` (bottom),
-`top + (H - eh)/2 + Y` (center). `Y` is parsed by `co_parse_sint` (optional
+`top + (H - eh)/2 + Y` (center), where `top`/`H` are the **visible** frame:
+the frame art has transparent margins plus a faint 5 px outer glow (alpha
+46) around the solid navy line, and the engine stretches the whole texture
+over the quad. The line is what reads as the frame, so the quad is inset by
+the solid (alpha ≥ 200) extent: stock ring rows/cols 19..228 of 248, square
+art 19..229 (measured by the patcher's `frame_insets`, passed as
+`SQ_INS_*`; `co_ins_round` / `co_ins_square`, picked by the square flag).
+Found 2026-10-21 from screenshots at scale 0.5/1/2 plus `coords debug`
+dumps: first the box sat `13 * scale` px below the frame (quad edge), then
+`5 * scale` (glow edge). `Y` is parsed by `co_parse_sint` (optional
 `-`, then `co_parse_int`, so `|Y| <= 16383`); an old file's `<Y>-1</Y>`
 reads as the offset `-1`, harmless. **Unverified assumption:** SetLocation's
 point is the top-left of the background box and GetExtents includes the
@@ -238,7 +247,7 @@ frame's left edge `this+0` and width `ppu*this+0xa0`, using the box width
 | `center` | box centred on the frame's horizontal midpoint | one px right | one px left |
 
 `co_position`: `px = left + X` (left), `left + W - ew - X` (right),
-`left + (W - ew)/2 + X` (center). The old `-1`/`auto` form and `co_parse_pos`
+`left + (W - ew)/2 + X` (center), with `left`/`W` the visible frame as above. The old `-1`/`auto` form and `co_parse_pos`
 are gone; an old file's `<X>-1</X>` reads as the offset `-1`.
 
 ## Config surface (restructured 2026-10-21, awaiting in-game check)

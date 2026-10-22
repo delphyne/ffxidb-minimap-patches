@@ -40,38 +40,39 @@ def save_rgba(p, w, h, px):
         + ch(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
         + ch(b'IDAT', zlib.compress(raw, 9)) + ch(b'IEND', b''))
 
-round_frame, outdir = sys.argv[1], sys.argv[2]
-os.makedirs(outdir, exist_ok=True)
-w, h, px = load_rgba(round_frame)
-assert (w, h) == (248, 248)
-P = lambda x, y: tuple(px[(y*w+x)*4:(y*w+x)*4+4])
-C = 124
+if __name__ == '__main__':
+    round_frame, outdir = sys.argv[1], sys.argv[2]
+    os.makedirs(outdir, exist_ok=True)
+    w, h, px = load_rgba(round_frame)
+    assert (w, h) == (248, 248)
+    P = lambda x, y: tuple(px[(y*w+x)*4:(y*w+x)*4+4])
+    C = 124
 
-# ---- square frame: remap the ring's radial profile onto Chebyshev distance ----
-profile = {C - x: P(x, C) for x in range(0, C)}   # distance-from-centre -> RGBA along the ring
-fr = bytearray(w*h*4)
-for y in range(h):
-    for x in range(w):
-        d = max(abs(x - C), abs(y - C))
-        fr[(y*w+x)*4:(y*w+x)*4+4] = bytes(profile.get(d, (0, 0, 0, 0)))
-# copy the original "N" compass tab (dark blob + white glyph) onto the top edge.
-# Columns 103..144 hold the trapezoid; outside that the ring's arms curve down
-# into the map area, so they are left out.
-for y in range(14, 38):
-    for x in range(103, 145):
-        r, g, b, a = P(x, y)
-        if a == 0: continue
-        if (r < 90 and g < 110) or (113 <= x <= 135 and 22 <= y <= 33 and r > 90):
-            fr[(y*w+x)*4:(y*w+x)*4+4] = bytes((r, g, b, a))
-save_rgba(os.path.join(outdir, 'square_frame.png'), w, h, fr)
+    # ---- square frame: remap the ring's radial profile onto Chebyshev distance ----
+    profile = {C - x: P(x, C) for x in range(0, C)}   # distance-from-centre -> RGBA along the ring
+    fr = bytearray(w*h*4)
+    for y in range(h):
+        for x in range(w):
+            d = max(abs(x - C), abs(y - C))
+            fr[(y*w+x)*4:(y*w+x)*4+4] = bytes(profile.get(d, (0, 0, 0, 0)))
+    # copy the original "N" compass tab (dark blob + white glyph) onto the top edge.
+    # Columns 103..144 hold the trapezoid; outside that the ring's arms curve down
+    # into the map area, so they are left out.
+    for y in range(14, 38):
+        for x in range(103, 145):
+            r, g, b, a = P(x, y)
+            if a == 0: continue
+            if (r < 90 and g < 110) or (113 <= x <= 135 and 22 <= y <= 33 and r > 90):
+                fr[(y*w+x)*4:(y*w+x)*4+4] = bytes((r, g, b, a))
+    save_rgba(os.path.join(outdir, 'square_frame.png'), w, h, fr)
 
-# ---- square mask: 200x200 opaque white with a 3px soft edge (matches the vignette) ----
-MW = MH = 200
-mk = bytearray(MW*MH*4)
-for y in range(MH):
-    for x in range(MW):
-        edge = min(x, y, MW-1-x, MH-1-y)
-        a = 255 if edge >= 3 else int(255 * (edge + 1) / 4)
-        mk[(y*MW+x)*4:(y*MW+x)*4+4] = bytes((255, 255, 255, a))
-save_rgba(os.path.join(outdir, 'square_mask.png'), MW, MH, mk)
-print("wrote square_frame.png (248x248) and square_mask.png (200x200) to", outdir)
+    # ---- square mask: 200x200 opaque white with a 3px soft edge (matches the vignette) ----
+    MW = MH = 200
+    mk = bytearray(MW*MH*4)
+    for y in range(MH):
+        for x in range(MW):
+            edge = min(x, y, MW-1-x, MH-1-y)
+            a = 255 if edge >= 3 else int(255 * (edge + 1) / 4)
+            mk[(y*MW+x)*4:(y*MW+x)*4+4] = bytes((255, 255, 255, a))
+    save_rgba(os.path.join(outdir, 'square_mask.png'), MW, MH, mk)
+    print("wrote square_frame.png (248x248) and square_mask.png (200x200) to", outdir)

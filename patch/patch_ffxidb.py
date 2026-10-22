@@ -188,6 +188,24 @@ def help_values(syms):
         out[va] = {'len': n, 'len4': n // 4, 'ptr': syms['co_help']}[kind]
     return out
 
+def frame_insets(png):
+    """Visible extent of the frame art inside its texture, as fractions of the
+    texture size: (top, top+bottom, left, left+right).  The engine stretches the
+    whole texture over the frame quad, so the overlay anchors to quad +/- these
+    times the quad size rather than to the quad edge.  Only solid pixels
+    (alpha >= 200) count: the art has a faint 5 px glow (alpha 46) outside the
+    navy line and a white fade inside it, and the line is what reads as the
+    frame edge."""
+    sys.path.insert(0, HERE)
+    from make_square_art import load_rgba
+    w, h, px = load_rgba(png)
+    a = lambda x, y: px[(y*w+x)*4+3]
+    rows = [y for y in range(h) if any(a(x, y) >= 200 for x in range(w))]
+    cols = [x for x in range(w) if any(a(x, y) >= 200 for y in range(h))]
+    t, b = rows[0], h - 1 - rows[-1]
+    l, r = cols[0], w - 1 - cols[-1]
+    return t / h, (t + b) / h, l / w, (l + r) / w
+
 def assemble(cave_va, image_base, png_frame, png_mask):
     nasm = shutil.which('nasm') or '/opt/homebrew/bin/nasm'
     with tempfile.TemporaryDirectory() as td:
@@ -198,8 +216,10 @@ def assemble(cave_va, image_base, png_frame, png_mask):
                    '%%define IMAGE_BASE 0x%08x\n'
                    '%%define PNG_FRAME "frame.png"\n'
                    '%%define PNG_MASK "mask.png"\n'
+                   '%%define SQ_INS_T %.6f\n%%define SQ_INS_TB %.6f\n'
+                   '%%define SQ_INS_L %.6f\n%%define SQ_INS_LR %.6f\n'
                    '[map all cave.map]\n'
-                   '%%include "cave.asm"\n') % (cave_va, image_base)
+                   '%%include "cave.asm"\n') % ((cave_va, image_base) + frame_insets(png_frame))
         open(os.path.join(td, 'build.asm'), 'w').write(wrapper)
         r = subprocess.run([nasm, '-f', 'bin', 'build.asm', '-o', 'cave.bin'],
                            cwd=td, capture_output=True, text=True)
