@@ -1,8 +1,10 @@
 # Toolchain setup
 
-Everything here was developed on macOS (Apple Silicon) with Homebrew. The notes
-call out where another OS differs. You supply your own copies of the binaries
-from a Windower 4 install; none are included here.
+This was developed on macOS (Apple Silicon) and is also set up on Linux
+(Bazzite, a Fedora Atomic desktop), both with Homebrew. The per-tool sections
+below call out where each OS differs; [Linux / Bazzite](#linux--bazzite-quick-path)
+has the whole Linux path in one place. You supply your own copies of the
+binaries from a Windower 4 install; none are included here.
 
 ## What you need, by task
 
@@ -13,18 +15,75 @@ from a Windower 4 install; none are included here.
 | Build / apply the patch | NASM, Python 3 |
 | Verify a patched DLL | nothing extra (the patcher self-verifies); GNU `objdump` is handy |
 
+## Linux / Bazzite quick path
+
+Bazzite (and Silverblue/Kinoite/other Fedora Atomic images) has a read-only
+system image, so do not `dnf install` or layer packages with `rpm-ostree` for
+this. Homebrew for Linux is preinstalled on Bazzite under
+`/home/linuxbrew/.linuxbrew` and is sourced for every login shell by
+`/etc/profile.d/brew.sh`; on another distro install it from <https://brew.sh>
+first. Everything below installs into your home directory and `/home/linuxbrew`.
+
+```sh
+# 1. toolchain from brew (all have Linux x86-64 bottles; no compiling)
+brew install nasm openjdk@21 dotnet
+dotnet tool install -g ilspycmd
+
+# 2. Ghidra: download the release zip, check its SHA-256 against the one in the
+#    GitHub release notes, unzip under ~/.local/opt
+mkdir -p ~/.local/opt && cd ~/.local/opt
+curl -LO https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip
+sha256sum ghidra_12.1.4_PUBLIC_20260921.zip
+unzip -q ghidra_12.1.4_PUBLIC_20260921.zip && rm ghidra_12.1.4_PUBLIC_20260921.zip
+```
+
+Then put the environment in a file that your shell sources. Fedora's default
+`~/.bashrc` sources every file in `~/.bashrc.d/`, so:
+
+```sh
+# ~/.bashrc.d/ffxidb-toolchain.sh
+export JAVA_HOME="/home/linuxbrew/.linuxbrew/opt/openjdk@21"
+export GHIDRA_HOME="$HOME/.local/opt/ghidra_12.1.4_PUBLIC"
+export DOTNET_ROOT="/home/linuxbrew/.linuxbrew/opt/dotnet/libexec"
+export PATH="$JAVA_HOME/bin:$PATH:$HOME/.dotnet/tools"
+```
+
+Open a new shell (or `source` that file) and check:
+
+```sh
+nasm -v && java -version && dotnet --version && ilspycmd --version
+"$GHIDRA_HOME/support/analyzeHeadless"      # prints usage
+objdump --version                            # GNU binutils, already on the image
+```
+
+Ghidra's bundled Linux x86-64 decompiler works as shipped, so the Apple Silicon
+build step below does not apply. Python 3 and GNU `objdump` are already part of
+the Bazzite image.
+
+### Where Windower lives on Linux
+
+If you run Windower through the **Lumoria** Flatpak, its Wine prefix is under
+`~/.var/app/net.windower.Lumoria/data/prefixes/prefix-1/pfx/drive_c/Windower4/`.
+That directory holds `plugins/FFXIDB.dll`, `Hook.dll`, and `Windower.exe`, so
+it is the `/path/to/...` the other docs refer to, and `plugins/` is where the
+patched DLL gets installed. For a plain Wine or Lutris setup, look under that
+prefix's `drive_c` instead.
+
 ## Python
 
 The scripts use only the Python 3 standard library — no `pip` packages. Any
-Python 3.9+ works.
+Python 3.9+ works (Bazzite ships 3.14).
 
 ## Ghidra + JDK (for FFXIDB.dll and Hook.dll)
 
-1. Install a JDK 21 (e.g. Amazon Corretto 21, or `brew install openjdk@21`) and
-   point `JAVA_HOME` at it.
+1. Install a JDK 21 (e.g. Amazon Corretto 21, or `brew install openjdk@21` on
+   either OS) and point `JAVA_HOME` at it. Brew puts it at
+   `/opt/homebrew/opt/openjdk@21` on macOS and
+   `/home/linuxbrew/.linuxbrew/opt/openjdk@21` on Linux.
 2. Download Ghidra from the official releases:
    <https://github.com/NationalSecurityAgency/ghidra/releases>. Unzip it and set
-   `GHIDRA_HOME` to the `ghidra_<ver>_PUBLIC` directory.
+   `GHIDRA_HOME` to the `ghidra_<ver>_PUBLIC` directory. Ghidra 12.x requires
+   JDK 21 or newer; 12.1.4 is what the Linux setup was verified with.
 
 ### Apple Silicon: build the decompiler native binary
 
@@ -67,11 +126,12 @@ The launcher is a .NET Framework WPF app; ILSpy recovers near-source C#.
 dotnet tool install -g ilspycmd
 ```
 
-On macOS, point the shim at the Homebrew runtime if `ilspycmd` fails to find a
-framework:
+With a Homebrew-installed SDK, point the shim at the Homebrew runtime if
+`ilspycmd` fails to find a framework, and put the global tools dir on PATH:
 
 ```sh
-export DOTNET_ROOT=/opt/homebrew/opt/dotnet/libexec
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet/libexec              # macOS
+export DOTNET_ROOT=/home/linuxbrew/.linuxbrew/opt/dotnet/libexec  # Linux
 export PATH="$PATH:$HOME/.dotnet/tools"
 ```
 
@@ -86,7 +146,8 @@ The patcher assembles `patch/cave.asm` with NASM at the target load address.
 ## objdump (optional, for inspecting a patched DLL)
 
 The patcher verifies its own edits without external tools. To eyeball the
-injected code, use GNU `objdump` (`brew install binutils` gives `gobjdump`, or
-use the one bundled with a cross toolchain). Note that the `objdump` on macOS's
-PATH is Apple's `llvm-objdump`, which takes different flags; GNU objdump
+injected code, use GNU `objdump`. On Linux it is already there (binutils is
+part of the Bazzite image). On macOS, `brew install binutils` gives `gobjdump`,
+or use the one bundled with a cross toolchain; note that the `objdump` on
+macOS's PATH is Apple's `llvm-objdump`, which takes different flags. GNU objdump
 disassembles the PE's sections directly with `objdump -d FFXIDB.dll`.
