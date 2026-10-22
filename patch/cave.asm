@@ -69,6 +69,9 @@ org CAVE_VA
 %define FLD_LOADED 0x238          ; 'map loaded' byte, stored unconditionally
 %define FLD_FLAG   0x383
 %define FLD_CORE   0x230          ; core/render context pointer
+%define FLD_MOUSEX 0x0bc          ; last pointer X (float, screen px): MouseImpl stores every event here
+%define FLD_MOUSEY 0x0c0          ; last pointer Y (float); the stock hover label is placed from these
+%define FLD_UISCALE 0x0c4         ; back-buffer px per UI unit (Windower uiscale), set in LoadMapForZone; ppu = Scale * this
 %define SETTINGS_OFF 0xb8         ; settings tree inside the core context
 
 ; ---- Hook.dll text element internals (docs/plugin-internals.md, "Hook.dll text
@@ -101,7 +104,7 @@ org CAVE_VA
 %define MHDR_NAME      0x46       ; header: 16-byte padded name
 
 ; ---- coordinate overlay settings ----
-%define CO_NKEYS    10                   ; entries in co_key_tab (show-all / save loops)
+%define CO_NKEYS    15                   ; entries in co_key_tab (show-all / save loops)
 %define CO_VA_BOTTOM 0                   ; VAlign values (g_co_va; index into co_va_names)
 %define CO_VA_TOP    1
 %define CO_VA_CENTER 2
@@ -296,9 +299,19 @@ cave_command:
     call    co_ieq
     test    al, al
     jnz     .co_dumpimg
+    cmp     edx, 6
+    jne     .co_nk5
+    mov     edi, s_mapcal
+    mov     ecx, 6
+    call    co_ieq
+    test    al, al
+    jnz     .co_mapcal
 .co_nk5:
     mov     eax, msg_unknown
     call    co_print
+    jmp     R_cmd_done
+.co_mapcal:
+    call    co_mapcal                 ; "coords mapcal [<L-N>|reset]": calibrate the full-screen map rect
     jmp     R_cmd_done
 .co_mem:
     cmp     dword [ebp-0x30], 2
@@ -757,7 +770,7 @@ co_parse_int:
 
 ; =====================================================================
 ;  Coords settings block: <Coords><Enabled/><Font/><FontSize/><TextColor/>
-;  <BackgroundColor/><X/><Y/><VAlign/><HAlign/></Coords> nested under <global> (or a character
+;  <BackgroundColor/><X/><Y/><VAlign/><HAlign/><HideOnMap/><FollowOnMap/><MapX/><MapY/><MapW/><MapH/></Coords> nested under <global> (or a character
 ;  section).  The stock settings tree is flat and its loader skips elements
 ;  without a text child, so the block is read by co_load_hook (hooked into
 ;  WindowerPlugin::LoadSettingsFile's section loader) straight into the
@@ -1110,6 +1123,192 @@ co_set_hideonmap:                     ; true/false: hide the minimap + overlay w
     mov     eax, 2
     ret
 
+co_set_followonmap:                   ; true/false: the overlay follows the pointer while the game map is open
+    call    co_parse_bool
+    test    eax, eax
+    js      .bad
+    mov     [g_co_follow], al
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, 2
+    ret
+
+co_set_mapv:                          ; MapX / MapY / MapW / MapH: signed int px (eax = setting index)
+    mov     edi, [co_map_vars-44+eax*4]
+    call    co_parse_sint
+    cmp     byte [g_co_ok], 0
+    je      .bad
+    mov     [edi], eax
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, 2
+    ret
+
+; =====================================================================
+;  co_mapcal -- "//ffxidb coords mapcal [<L-N> | reset]".  Calibrates the
+;  screen rect of the game's full-screen map image (the 512 px zone map)
+;  from two pointer samples, so pointer mode can turn the mouse position
+;  into map pixels.  Each call records (mouse x, mouse y, map px, map py):
+;  with no argument the pointer is assumed to be on the player's own marker
+;  (map px = the player's position, g_co_map, from the last frame); with
+;  "L-N" it is on the TOP-LEFT corner of that grid cell, i.e. map px
+;  (16 + 32*(L-'A'), 16 + 32*(N-1)) -- the client's grid lines.  The second
+;  sample completes the fit: scale = dmouse/dmap per axis, left/top =
+;  mouse1 - map1*scale, width/height = 512*scale, rounded into
+;  MapX/MapY/MapW/MapH and saved.  The two samples must differ by at least
+;  one cell (32 map px) on both axes.  ebp = dispatcher frame (for co_join).
+; =====================================================================
+co_mapcal:
+    push    ebx
+    cmp     dword [ebp-0x30], 2
+    jbe     .player
+    call    co_join                   ; -> g_co_join, ecx = len
+    mov     esi, g_co_join
+    cmp     ecx, 5
+    jne     .parse
+    mov     edi, s_reset
+    call    co_ieq
+    test    al, al
+    jz      .parse
+    mov     dword [g_cal_n], 0
+    mov     eax, msg_cal_reset
+    call    co_print
+    jmp     .out
+.parse:
+    test    ecx, ecx
+    jz      .bad
+    movzx   eax, byte [esi]           ; letter A..Z (either case)
+    or      al, 0x20
+    sub     al, 'a'
+    cmp     al, 25
+    ja      .bad
+    shl     eax, 5                    ; * 32
+    add     eax, CO_ORIGIN
+    cvtsi2ss xmm2, eax                ; map px of the cell's left line
+    inc     esi
+    dec     ecx
+.dash:
+    test    ecx, ecx
+    jz      .bad
+    movzx   eax, byte [esi]
+    sub     al, '0'
+    cmp     al, 9
+    jbe     .num
+    inc     esi                       ; skip the dash (ASCII or Shift-JIS bytes)
+    dec     ecx
+    jmp     .dash
+.num:
+    mov     eax, esi
+    call    co_parse_int              ; -> eax, -1 when bad
+    cmp     eax, 1
+    jl      .bad
+    cmp     eax, 32
+    jg      .bad
+    dec     eax
+    shl     eax, 5
+    add     eax, CO_ORIGIN
+    cvtsi2ss xmm3, eax                ; map px of the cell's top line
+    jmp     .have
+.player:
+    movss   xmm2, [g_co_map]          ; the player's map position (last frame)
+    movss   xmm3, [g_co_map+4]
+.have:
+    mov     esi, [g_co_this]
+    movss   xmm0, [esi+FLD_MOUSEX]
+    movss   xmm1, [esi+FLD_MOUSEY]
+    mov     eax, [g_cal_n]
+    shl     eax, 4
+    movss   [g_cal+eax], xmm0
+    movss   [g_cal+eax+4], xmm1
+    movss   [g_cal+eax+8], xmm2
+    movss   [g_cal+eax+12], xmm3
+    cmp     dword [g_cal_n], 0
+    jne     .second
+    mov     dword [g_cal_n], 1
+    mov     eax, msg_cal1
+    call    co_print
+    jmp     .out
+.second:
+    mov     dword [g_cal_n], 0
+    movss   xmm4, [g_cal+16+8]        ; d map x
+    subss   xmm4, [g_cal+8]
+    movss   xmm5, [g_cal+16+12]       ; d map y
+    subss   xmm5, [g_cal+12]
+    movss   xmm6, xmm4
+    andps   xmm6, [abs_mask]
+    comiss  xmm6, [co_f32]
+    jb      .close
+    movss   xmm6, xmm5
+    andps   xmm6, [abs_mask]
+    comiss  xmm6, [co_f32]
+    jb      .close
+    movss   xmm0, [g_cal+16]          ; sx = d mouse x / d map x
+    subss   xmm0, [g_cal]
+    divss   xmm0, xmm4
+    movss   xmm1, [g_cal+16+4]        ; sy
+    subss   xmm1, [g_cal+4]
+    divss   xmm1, xmm5
+    xorps   xmm6, xmm6
+    comiss  xmm0, xmm6                ; both scales must be positive (samples not swapped per axis)
+    jbe     .close
+    comiss  xmm1, xmm6
+    jbe     .close
+    movss   xmm2, [g_cal+8]           ; left = mouse1x - map1x * sx
+    mulss   xmm2, xmm0
+    movss   xmm6, [g_cal]
+    subss   xmm6, xmm2
+    movss   xmm3, [g_cal+12]          ; top = mouse1y - map1y * sy
+    mulss   xmm3, xmm1
+    movss   xmm7, [g_cal+4]
+    subss   xmm7, xmm3
+    mulss   xmm0, [co_f512]           ; width  = 512 * sx
+    mulss   xmm1, [co_f512]           ; height = 512 * sy
+    cvtss2si eax, xmm6
+    mov     [g_co_mapx], eax
+    cvtss2si eax, xmm7
+    mov     [g_co_mapy], eax
+    cvtss2si eax, xmm0
+    mov     [g_co_mapw], eax
+    cvtss2si eax, xmm1
+    mov     [g_co_maph], eax
+    mov     esi, [g_co_this]
+    mov     ecx, [esi+FLD_CORE]
+    add     ecx, SETTINGS_OFF
+    call    FUN_save_all              ; persist MapX/MapY/MapW/MapH
+    mov     edi, g_co_out
+    mov     esi, msg_cal_done
+    call    co_strcpy
+    mov     eax, [g_co_mapx]
+    call    co_itoa
+    mov     byte [edi], ' '
+    inc     edi
+    mov     eax, [g_co_mapy]
+    call    co_itoa
+    mov     byte [edi], ' '
+    inc     edi
+    mov     eax, [g_co_mapw]
+    call    co_itoa
+    mov     byte [edi], ' '
+    inc     edi
+    mov     eax, [g_co_maph]
+    call    co_itoa
+    mov     byte [edi], 0
+    mov     eax, g_co_out
+    call    co_print
+    jmp     .out
+.close:
+    mov     eax, msg_cal_close
+    call    co_print
+    jmp     .out
+.bad:
+    mov     eax, msg_cal_bad
+    call    co_print
+.out:
+    pop     ebx
+    ret
+
 co_set_halign:                        ; left / right / center
     cmp     ecx, 4
     jne     .n1
@@ -1260,6 +1459,20 @@ co_fmt_value:
     je      .va
     cmp     eax, 8
     je      .ha
+    cmp     eax, 9
+    je      .hide
+    cmp     eax, 10
+    je      .follow
+    mov     eax, [co_map_vars-44+eax*4]  ; 11..14 = MapX / MapY / MapW / MapH
+    mov     eax, [eax]
+    jmp     .int
+.follow:
+    mov     esi, s_true                  ; 10 = FollowOnMap
+    cmp     byte [g_co_follow], 0
+    jne     .cp
+    mov     esi, s_false
+    jmp     .cp
+.hide:
     mov     esi, s_true                  ; 9 = HideOnMap
     cmp     byte [g_co_hidemap], 0
     jne     .cp
@@ -1436,6 +1649,34 @@ co_debug:
     movzx   eax, byte [g_co_hidemap]
     call    co_dbg_dw
     movzx   eax, byte [g_co_mapopen]
+    call    co_dbg_dw
+    movzx   eax, byte [g_co_follow]
+    call    co_dbg_dw
+    movzx   eax, byte [g_co_ptr]
+    call    co_dbg_dw
+    mov     esi, [g_co_this]
+    mov     eax, [esi+FLD_MOUSEX]     ; last pointer position (floats, screen px)
+    call    co_dbg_dw
+    mov     eax, [esi+FLD_MOUSEY]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    mov     edi, g_co_out
+    mov     esi, s_dbg_rect
+    call    co_strcpy
+    mov     eax, [g_co_mapx]
+    call    co_dbg_dw
+    mov     eax, [g_co_mapy]
+    call    co_dbg_dw
+    mov     eax, [g_co_mapw]
+    call    co_dbg_dw
+    mov     eax, [g_co_maph]
+    call    co_dbg_dw
+    mov     eax, [g_cal_n]
+    call    co_dbg_dw
+    mov     eax, [g_co_x]
+    call    co_dbg_dw
+    mov     eax, [g_co_y]
     call    co_dbg_dw
     mov     eax, g_co_out
     call    co_print
@@ -2201,7 +2442,49 @@ co_build:
 ;   left    box left   = frame left  + X   (X > 0 moves it right, into the frame)
 ;   right   box right  = frame right - X   (X > 0 moves it left, into the frame)
 ;   center  box centre = frame centre + X  (X > 0 moves it right)
+; Pointer mode (g_co_ptr, set by co_overlay while the game's full-screen map
+; is open and FollowOnMap is on): the box is centred under the pointer, its
+; top CO_PTR_GAP px below the hotspot (the stock hover label does the mirror
+; image above the pointer: mouse - (w/2, h + 5)), rounded to whole pixels
+; like the stock label.
+; Units: the frame quad and the pointer are back-buffer pixels, but Hook.dll places and sizes text elements in UI units and
+; multiplies by Windower's UI scale when it builds the vertices (2.5 with
+; uiscale 2.5: a location of 3481 landed at 8703, off screen).  The plugin
+; keeps that factor at this+FLD_UISCALE (set on every map load, and what
+; scales the minimap itself), so the box size from GetExtents and the X/Y
+; offsets (UI units, like FontSize, so they feel the same at any uiscale)
+; are scaled up into pixels for the layout and the final location is
+; divided back down.
 co_position:
+    movss   xmm4, [esi+FLD_UISCALE]      ; xmm4 = UI scale (pixels per UI unit)
+    xorps   xmm6, xmm6
+    comiss  xmm4, xmm6
+    ja      .scale_ok
+    movss   xmm4, [co_one]               ; unset (no map yet) -> 1:1
+.scale_ok:
+    movss   xmm7, [g_co_ew]              ; xmm7 = box width  in pixels
+    mulss   xmm7, xmm4
+    movss   xmm6, [g_co_eh]              ; xmm6 = box height in pixels
+    mulss   xmm6, xmm4
+    cmp     byte [g_co_ptr], 0
+    je      .frame
+    movss   xmm2, [esi+FLD_MOUSEX]       ; px = round(mouseX - ew/2 + 0.5)
+    movss   xmm0, xmm7
+    mulss   xmm0, [co_half]
+    subss   xmm2, xmm0
+    addss   xmm2, [co_half]
+    cvtss2si eax, xmm2
+    cvtsi2ss xmm2, eax
+    divss   xmm2, xmm4                   ; -> UI units
+    movss   [g_co_px], xmm2
+    movss   xmm0, [esi+FLD_MOUSEY]       ; py = round(mouseY + gap)
+    addss   xmm0, [co_ptr_gap]
+    cvtss2si eax, xmm0
+    cvtsi2ss xmm0, eax
+    divss   xmm0, xmm4                   ; -> UI units
+    movss   [g_co_py], xmm0
+    ret
+.frame:
     mov     edx, co_ins_round            ; edx = inset table for the whole routine (eax is reused below)
     test    byte [esi+FLD_FLAG], 1
     jz      .ins
@@ -2216,18 +2499,19 @@ co_position:
     movss   xmm5, xmm1
     mulss   xmm5, [edx+4]                ; top + bottom margins px
     subss   xmm1, xmm5                   ; visible height H'
-    cvtsi2ss xmm3, dword [g_co_cy]       ; Y offset (signed)
+    cvtsi2ss xmm3, dword [g_co_cy]       ; Y offset (signed, UI units like FontSize)
+    mulss   xmm3, xmm4                   ;   -> pixels
     mov     eax, [g_co_va]
     cmp     eax, CO_VA_TOP
     je      .top
     cmp     eax, CO_VA_CENTER
     je      .center
     addss   xmm0, xmm1                   ; bottom: py = top + H - eh - Y
-    subss   xmm0, [g_co_eh]
+    subss   xmm0, xmm6
     subss   xmm0, xmm3
     jmp     .y_done
 .center:
-    subss   xmm1, [g_co_eh]              ; py = top + (H - eh) * 0.5 + Y
+    subss   xmm1, xmm6                   ; py = top + (H - eh) * 0.5 + Y
     mulss   xmm1, [co_half]
     addss   xmm0, xmm1
     addss   xmm0, xmm3
@@ -2235,6 +2519,7 @@ co_position:
 .top:
     addss   xmm0, xmm3                   ; py = top + Y
 .y_done:
+    divss   xmm0, xmm4                   ; pixels -> UI units
     movss   [g_co_py], xmm0
     movss   xmm1, [esi+8]                ; pixels-per-unit
     mulss   xmm1, [esi+0xa0]             ; * frame width (units) = quad W px
@@ -2245,25 +2530,27 @@ co_position:
     movss   xmm5, xmm1
     mulss   xmm5, [edx+12]               ; left + right margins px
     subss   xmm1, xmm5                   ; visible width W'
-    cvtsi2ss xmm3, dword [g_co_cx]       ; X offset (signed)
+    cvtsi2ss xmm3, dword [g_co_cx]       ; X offset (signed, UI units like FontSize)
+    mulss   xmm3, xmm4                   ;   -> pixels
     mov     eax, [g_co_ha]
     cmp     eax, CO_HA_LEFT
     je      .left
     cmp     eax, CO_HA_RIGHT
     je      .right
-    subss   xmm1, [g_co_ew]              ; center: px = left + (W - ew) * 0.5 + X
+    subss   xmm1, xmm7                   ; center: px = left + (W - ew) * 0.5 + X
     mulss   xmm1, [co_half]
     addss   xmm2, xmm1
     addss   xmm2, xmm3
     jmp     .x_done
 .right:
     addss   xmm2, xmm1                   ; px = left + W - ew - X
-    subss   xmm2, [g_co_ew]
+    subss   xmm2, xmm7
     subss   xmm2, xmm3
     jmp     .x_done
 .left:
     addss   xmm2, xmm3                   ; px = left + X
 .x_done:
+    divss   xmm2, xmm4                   ; pixels -> UI units
     movss   [g_co_px], xmm2
     ret
 
@@ -2277,6 +2564,22 @@ co_render:
     mov     [g_co_this], esi
     call    co_memdump
 .nomem:
+    call    co_overlay
+    popad
+    mov     eax, [esi+0xd8]              ; displaced instruction
+    ret
+
+; co_overlay -- compute, format, place and draw the overlay (or hide it).
+; esi=this; clobbers everything, so callers wrap it in pushad/popad.  Reached
+; from co_render (RenderImpl's tail) and, while the game map is open and the
+; minimap draw is being skipped, from cave_mapgate.  Pointer mode (g_co_ptr)
+; is "map open and FollowOnMap": the text is then the map pixel + grid cell
+; under the pointer (via the calibrated map rect) and co_position anchors
+; the box to the pointer.
+co_overlay:
+    mov     al, [g_co_mapopen]
+    and     al, [g_co_follow]
+    mov     [g_co_ptr], al
     cmp     byte [g_co_on], 0
     je      .hide
     mov     eax, [g_co_label]
@@ -2305,10 +2608,45 @@ co_render:
     lea     ecx, [edx+0x10]              ; map-data object inside the core context
     call    FUN_map_coords
 .noent:
+    cmp     byte [g_co_ptr], 0
+    je      .player
+    ; pointer mode: the map-image pixel under the pointer, through the
+    ; calibrated screen rect of the 512 px image (MapX/MapY/MapW/MapH from
+    ; co_mapcal): px = (mouse - left) * 512 / width, truncated like the client
+    cmp     dword [g_co_mapw], 0
+    jle     .uncal
+    cmp     dword [g_co_maph], 0
+    jle     .uncal
+    movss   xmm0, [esi+FLD_MOUSEX]
+    cvtsi2ss xmm1, dword [g_co_mapx]
+    subss   xmm0, xmm1
+    mulss   xmm0, [co_f512]
+    cvtsi2ss xmm1, dword [g_co_mapw]
+    divss   xmm0, xmm1
+    cvttss2si eax, xmm0
+    mov     [g_co_x], eax
+    movss   xmm0, [esi+FLD_MOUSEY]
+    cvtsi2ss xmm1, dword [g_co_mapy]
+    subss   xmm0, xmm1
+    mulss   xmm0, [co_f512]
+    cvtsi2ss xmm1, dword [g_co_maph]
+    divss   xmm0, xmm1
+    cvttss2si eax, xmm0
+    mov     [g_co_y], eax
+    jmp     .grid
+.uncal:
+    push    esi
+    mov     esi, s_uncal                 ; no rect yet: tell the user what to run
+    mov     edi, g_co_buf
+    call    co_strcpy
+    pop     esi
+    jmp     .text
+.player:
     cvttss2si eax, [g_co_map]            ; map X -> int (truncate, like the client)
     mov     [g_co_x], eax
     cvttss2si eax, [g_co_map+4]          ; map Y -> int
     mov     [g_co_y], eax
+.grid:
     mov     eax, [g_co_x]                ; grid column -> letter
     sub     eax, CO_ORIGIN               ; trunc((px-16)/32) == trunc((trunc(px)-16)/32)
     mov     ebx, CO_CELL
@@ -2332,6 +2670,7 @@ co_render:
     inc     eax
     mov     [g_co_gn], eax
     call    co_build
+.text:
     mov     eax, [g_co_label]            ; SetVisible(1)
     push    1
     push    eax
@@ -2388,8 +2727,6 @@ co_render:
     mov     edx, [eax]
     call    [edx+4]                      ; SetVisible(0)
 .done:
-    popad
-    mov     eax, [esi+0xd8]              ; displaced instruction
     ret
 
 ; co_hook_update -- ecx = element: Hook.dll's element update (no-op when the
@@ -2402,29 +2739,45 @@ co_hook_update:
     ret
 
 ; =====================================================================
-;  Hide while the game's full-screen map is open.
+;  The game's full-screen map: hide the minimap (HideOnMap) and/or move the
+;  overlay to the pointer (FollowOnMap).
 ;  cave_mapgate replaces RenderImpl's `cmp byte [esi+0x238],0` (hook at
-;  0x10070bbc, followed by the stock `jz epilogue`): when the map window is
-;  open it returns with ZF set so the stock jz skips the whole minimap draw
-;  (and with it co_render, so the overlay is not drawn either); otherwise it
-;  performs the displaced compare.  Flags survive `ret`.
+;  0x10070bbc, followed by the stock `jz epilogue`).  It sets g_co_mapopen
+;  for the frame (when either setting needs it), then:
+;    map open + HideOnMap: draw the overlay here if it should follow the
+;      pointer (RenderImpl's tail, where co_render lives, is about to be
+;      skipped), and return with ZF set so the stock jz skips the whole
+;      minimap draw.  Flags survive `ret`.
+;    otherwise: the displaced compare; RenderImpl draws as usual and
+;      co_render places the overlay at the pointer or the frame.
 ; =====================================================================
 cave_mapgate:
     pushad
     mov     byte [g_co_mapopen], 0
     cmp     byte [g_co_hidemap], 0
+    jne     .check
+    cmp     byte [g_co_follow], 0
     je      .skip
+.check:
     call    co_ffx_init
     call    co_map_open
     mov     [g_co_mapopen], al
 .skip:
     popad
     cmp     byte [g_co_mapopen], 0
-    jne     .hide
-    cmp     byte [esi+FLD_LOADED], 0     ; displaced instruction
-    ret
+    je      .normal
+    cmp     byte [g_co_hidemap], 0
+    je      .normal
+    cmp     byte [esi+FLD_LOADED], 0     ; no map loaded: nothing to draw (ZF already set)
+    je      .hide
+    pushad
+    call    co_overlay                   ; pointer mode when FollowOnMap, else hidden with the minimap
+    popad
 .hide:
     cmp     al, al                       ; ZF = 1 -> the stock jz takes the epilogue
+    ret
+.normal:
+    cmp     byte [esi+FLD_LOADED], 0     ; displaced instruction
     ret
 
 ; co_ffx_init -- once: g_co_ffx = FFXiMain.dll base when the guard bytes at
@@ -2550,6 +2903,7 @@ str_sq:       db "sq", 0
 
 ; --- coordinate overlay state/constants ---
 co_half:      dd 0x3f000000              ; 0.5
+co_one:       dd 0x3f800000              ; 1.0
 ; visible-frame margins as fractions of the quad: top, top+bottom, left, left+right
 co_ins_round: dd 0.0766129, 0.1532258, 0.0766129, 0.1532258       ; stock ring art (res 101): solid line rows/cols 19..228 of 248 -> 19/248, 38/248
 co_ins_square: dd SQ_INS_T, SQ_INS_TB, SQ_INS_L, SQ_INS_LR         ; square art, measured by the patcher
@@ -2573,13 +2927,27 @@ g_co_hk_update: dd 0                      ; Hook.dll text element update routine
 g_co_hk_draw:   dd 0                      ; Hook.dll text element draw routine (absolute, run-time)
 g_co_hook_on:   db 1                      ; "coords hook on|off": draw on top ourselves (1) or let the engine (0)
 g_co_hidemap:   db 1                      ; HideOnMap setting
+g_co_follow:    db 1                      ; FollowOnMap setting: overlay follows the pointer while the map is open
 g_co_mapopen:   db 0                      ; this frame: the game map window is open (cave_mapgate)
+g_co_ptr:       db 0                      ; this frame: pointer mode (map open and FollowOnMap)
+align 4
+g_co_mapx:      dd 0                      ; MapX/MapY/MapW/MapH: screen rect (px) of the 512 px map image in
+g_co_mapy:      dd 0                      ;   the game's full-screen map window; 0 width/height = not calibrated
+g_co_mapw:      dd 0
+g_co_maph:      dd 0
+co_map_vars:    dd g_co_mapx, g_co_mapy, g_co_mapw, g_co_maph   ; indexed by setting index - 11
+g_cal_n:        dd 0                      ; mapcal samples taken so far (0 or 1)
+g_cal:          dd 0, 0, 0, 0             ; sample 1: mouse x, mouse y, map px, map py (floats)
+                dd 0, 0, 0, 0             ; sample 2
+co_f512:        dd 0x44000000             ; 512.0
+co_f32:         dd 0x42000000             ; 32.0
 g_co_ffx_done:  db 0                      ; co_ffx_init ran against a loaded FFXiMain.dll
 align 4
 g_co_ffx:       dd 0                      ; FFXiMain.dll base when the guard matched, else 0
 align 4
 g_co_buf:     times 48 db 0
 co_pad:       dd 0x40800000              ; 4.0 px background border around the text
+co_ptr_gap:   dd 0x41a00000              ; 20.0 px from the pointer hotspot down to the box top (clears the arrow)
 g_co_fg:      dd 0xffffffff              ; text colour ARGB (TextColor)
 g_co_bg:      dd 0xa0202020              ; background colour ARGB (BackgroundColor)
 g_co_tmp:     dd 0
@@ -2602,6 +2970,11 @@ co_key_tab:   dd kd_enabled, 7, co_set_enabled
               dd kd_valign, 6, co_set_valign
               dd kd_halign, 6, co_set_halign
               dd kd_hideonmap, 9, co_set_hideonmap
+              dd kd_followonmap, 11, co_set_followonmap
+              dd kd_mapx, 4, co_set_mapv
+              dd kd_mapy, 4, co_set_mapv
+              dd kd_mapw, 4, co_set_mapv
+              dd kd_maph, 4, co_set_mapv
               dd 0, 0, 0
 co_va_names:  dd s_bottom, s_top, s_center   ; indexed by g_co_va
 co_ha_names:  dd s_center, s_left, s_right   ; indexed by g_co_ha
@@ -2616,6 +2989,20 @@ kd_y:         db "Y", 0
 kd_valign:    db "VAlign", 0
 kd_halign:    db "HAlign", 0
 kd_hideonmap: db "HideOnMap", 0
+kd_followonmap: db "FollowOnMap", 0
+kd_mapx:      db "MapX", 0
+kd_mapy:      db "MapY", 0
+kd_mapw:      db "MapW", 0
+kd_maph:      db "MapH", 0
+s_mapcal:     db "mapcal", 0
+s_reset:      db "reset", 0
+s_uncal:      db "coords: run mapcal", 0
+s_dbg_rect:   db "co dbg: map rect x y w h cal_n gx gy: ", 0
+msg_cal1:     db "FFXIDB: mapcal point 1 taken. Hover a second point (another cell corner or your marker) and run mapcal again.", 0
+msg_cal_close: db "FFXIDB: mapcal points too close or reversed; use points at least one cell apart in both directions.", 0
+msg_cal_reset: db "FFXIDB: mapcal reset.", 0
+msg_cal_bad:  db "FFXIDB: mapcal usage: 'coords mapcal' with the pointer on your own marker, or 'coords mapcal <L-N>' with it on the top-left corner of that grid cell.", 0
+msg_cal_done: db "FFXIDB: mapcal done, map image rect (MapX MapY MapW MapH): ", 0
 s_top:        db "top", 0
 s_bottom:     db "bottom", 0
 s_center:     db "center", 0
@@ -2668,13 +3055,13 @@ s_dbg_el:     db "co dbg: el vt upd drw hook: ", 0
 s_dbg_fl:     db "co dbg: alive vis e0-e3 tw th lx ly dev tex: ", 0
 s_dbg_pl:     db "co dbg: px py w h ew eh: ", 0
 s_dbg_fr:     db "co dbg: fx fy ppu fw fh dev va cy on: ", 0
-s_dbg_map:    db "co dbg: ffx map 10 34 6e 70 75 focus hide open: ", 0
+s_dbg_map:    db "co dbg: ffx map 10 34 6e 70 75 focus hide open follow ptr mx my: ", 0
 msg_hook_on:  db "FFXIDB: coords drawn by the cave (hook on).", 0
 msg_hook_off: db "FFXIDB: coords drawn by the engine (hook off).", 0
 s_colon:      db ": ", 0
 g_co_empty:   db 0
 msg_hdr:      db "FFXIDB coords:", 0
-msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap.", 0
+msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap, followonmap, mapx, mapy, mapw, maph; or 'mapcal [<L-N>|reset]'.", 0
 msg_bad:      db "FFXIDB: invalid value for that coords setting.", 0
 g_co_out:     times 256 db 0             ; chat line being built
 g_co_val:     times 80 db 0              ; one setting as text
@@ -2705,7 +3092,8 @@ co_help:
     db "    \cs(255,255,255)drn|delete-range <radius>\cr - Deletes a previously defined range.", 10
     db "    \cs(255,255,255)tl|target-line\cr - Toggles target line visibility on the minimap.", 10
     db "    \cs(255,255,255)sq|square\cr - Toggles the square minimap frame.", 10
-    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap."
+    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap, followonmap, mapx, mapy, mapw, maph.", 10
+    db "    \cs(255,255,255)co|coords mapcal [<L-N>|reset]\cr - Calibrates the full-screen map for pointer coordinates (two samples)."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

@@ -63,6 +63,8 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
 | `+0x94` | map-name text element |
 | `+0xa8`/`+0xac` | **player map coordinates** (used to center the map) |
+| `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006f1f0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |
+| `+0xc4` | **UI scale**: back-buffer pixels per UI unit (Windower's `uiscale`; 2.5 on the dev profile), set in `LoadMapForZone` as `[core+0x3164] / [core+0x316c]`; the map's pixels-per-unit at `+0x08` is `Scale * this`. Hook.dll text elements take their location and report their sizes in UI units and multiply by this factor when building vertices, so the cave divides every frame/pointer-derived pixel coordinate by it in `co_position`, and treats the `X`/`Y` offsets as UI units (like `FontSize`) by multiplying them up first (a location of 3481 px fed in raw landed at 8703, off screen). The stock hover label does not, so it drifts at any uiscale other than 1 |
 | `+0xd8` | the Direct3D-ish device wrapper (draws primitives) |
 | `+0xdc` | circular mask sprite (11-dword struct) |
 | `+0x108` | ring frame sprite |
@@ -201,8 +203,16 @@ nested `<Coords>` block that the stock tree cannot hold:
   <FontSize>12</FontSize>
   <TextColor>#FFFFFFFF</TextColor>
   <BackgroundColor>#A0202020</BackgroundColor>
-  <X>-1</X>
-  <Y>-1</Y>
+  <X>0</X>
+  <Y>0</Y>
+  <VAlign>bottom</VAlign>
+  <HAlign>center</HAlign>
+  <HideOnMap>true</HideOnMap>
+  <FollowOnMap>true</FollowOnMap>
+  <MapX>0</MapX>
+  <MapY>0</MapY>
+  <MapW>0</MapW>
+  <MapH>0</MapH>
 </Coords>
 ```
 

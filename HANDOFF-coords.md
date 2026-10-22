@@ -7,6 +7,26 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed,
+awaiting in-game check.** With the dev profile switched to `uiscale 2.5`
+(+ `supersampling 2`), the box vanished although `coords debug` showed a
+healthy, visible element placed at the frame: a `coords mem` dump of the
+element's vertex quads showed them at 2.5× the location (x 8703, off a
+3840-wide back buffer). Hook.dll text elements work in UI units and scale
+by the plugin's `this+0xc4` factor (plugin-internals.md, `+0xc4`).
+`co_position` now scales GetExtents up into pixels for the layout and
+divides the final location by that factor (both the frame and the pointer
+branch), and `X`/`Y` are now UI units like `FontSize` (`y -10` = 25 px at uiscale 2.5; a raw-pixel offset was imperceptible on a 4K buffer); at uiscale 1 the math is unchanged. Also that evening: two game
+crashes during login with a clean rebuild of the HideOnMap commit, cause
+unknown (no backtrace; Lumoria log keeping is now on), and one on alt-tab
+with the current build.
+
+**Resume at "NEXT: pointer coordinates on the full-screen map (pan/zoom)"
+below (2026-10-21).** Everything through the pointer-follow plumbing and
+the `mapcal` stopgap is built and installed but untested in game; the open
+problem is reading the map's live pan/zoom view from FFXiMain. The notes
+that follow are the running history, oldest first.
+
 **Slice 1 is built and statically verified, but not yet tested in-game.** It is
 part of the combined patch (same `out/FFXIDB.dll` that carries square
 mode). Build it with [docs/patching.md](docs/patching.md).
@@ -53,7 +73,47 @@ appearance/offset settings (`Font`, `FontSize`, `TextColor`, `BackgroundColor`,
 then restructured into a nested `<Coords>` block with a full command surface
 (see **Config surface** below).
 
-**2026-10-21 (latest):** VAlign/HAlign placement against the visible frame
+**2026-10-21 (pointer coordinates on the full-screen map, awaiting in-game
+check):** new `FollowOnMap` setting (default on): while the game's
+full-screen map is open, the overlay is drawn just below the mouse pointer
+and shows the map pixel and grid cell *under the pointer* (`(x, y) L-N`,
+same font/size/colours/background as under the minimap). The pointer comes
+from the plugin's own `this+0xbc`/`+0xc0` (stored by `MouseImpl` on every
+mouse event, the same pixel space the stock hover label uses); the box is
+placed at `round(mouseX - ew/2 + 0.5)`, `round(mouseY + 20)` (`co_ptr_gap`,
+clears the arrow cursor).
+
+The screen→map conversion needs the screen rect of the 512 px map image
+inside the game's map window, which the plugin cannot see (FFXiMain's map
+drawing has not been reverse-engineered; the live image dump from the last
+session is gone, `//ffxidb coords dumpimg` regenerates it). Until that is
+done the rect is **calibrated by the user**: `coords mapcal` (`co_mapcal`)
+records (mouse, map px) pairs, where map px is either the player's own
+position (`mapcal`, pointer on the player marker) or the top-left corner of
+a named grid cell (`mapcal L-N` → `(16 + 32*(L-'A'), 16 + 32*(N-1))`, the
+client's grid lines; see Calibration). The second sample fits
+`scale = Δmouse/Δmap` per axis, `left/top = mouse1 - map1*scale`,
+`w/h = 512*scale`, rounds them into `MapX/MapY/MapW/MapH`, saves, and
+prints the rect; samples must be ≥ 32 map px apart on both axes with
+positive scales, else it says so and discards them. Pointer mode then does
+`px = trunc((mouseX - MapX) * 512 / MapW)` (same for y) and the usual grid
+math; with `MapW`/`MapH` ≤ 0 the overlay reads `coords: run mapcal`.
+This assumed the map image is drawn at a fixed place and scale; **it is
+not — the map pans and zooms**, so the static rect is only a stopgap. See
+"NEXT: pointer coordinates on the full-screen map" above for the plan.
+Multi-page maps need no special handling: the grid is a property of the
+512 px image.
+
+Plumbing: `cave_mapgate` evaluates the map state whenever `HideOnMap` or
+`FollowOnMap` is on, and when the minimap draw is being skipped it draws
+the overlay itself (via `co_overlay`, the body split out of `co_render`),
+since RenderImpl's tail never runs in that case; with `HideOnMap off` the
+normal `co_render` path places it at the pointer instead of the frame.
+`coords debug` gained `follow ptr mx my` on the fifth line and a sixth
+line `map rect x y w h cal_n gx gy` (the rect, pending samples, and the
+last computed map x/y).
+
+**2026-10-21:** VAlign/HAlign placement against the visible frame
 line, overlay drawn after the map via Hook.dll's element routines, settings
 persistence fixed, square frame kept across `//load`, and the minimap +
 overlay hidden while the game's full-screen map is open (`HideOnMap`) — all
@@ -104,6 +164,88 @@ the temp to TiXmlText before inserting (plugin-internals.md, "TinyXML from
 the cave"). The Hook.dll routines resolved correctly in the dump
 (`upd/drw = base + 0x789b0 / 0x796e0`). Existing files with comment values
 are read as defaults and rewritten correctly on the next save.
+
+## NEXT: pointer coordinates on the full-screen map (pan/zoom) — resume here
+
+**Goal.** With the game's full-screen map open, the overlay follows the
+mouse pointer and shows the map pixel and grid cell *under the pointer*
+(`(x, y) L-N`), same style as under the minimap.
+
+**What is built (2026-10-21, untested in game).** `FollowOnMap` (default
+on) switches the overlay to pointer mode while the map is open; the box
+sits 20 px under the hotspot; the text is the map pixel under the pointer
+computed through a *static* screen rect of the 512 px image
+(`MapX/MapY/MapW/MapH`), which the user calibrates once with
+`coords mapcal` (two samples, see the status note above and
+"Config surface"). Code: `co_overlay` (pointer branch), `co_position`
+(pointer branch), `co_mapcal`, `cave_mapgate`.
+
+**Why that is not enough.** The map is not static: the user can **pan and
+zoom** the full-screen map (reported 2026-10-21). A rect calibrated in one
+view is wrong as soon as the view changes, so `mapcal` is at best a
+fallback for the default view. The real feature needs, every frame, the
+current view transform: where the visible part of the 512 px image sits on
+screen and at what scale (equivalently: image origin on screen + px/map-px
+scale, or the pan offset + zoom level + window rect). Nothing in the plugin
+knows this; it has to be read from FFXiMain.
+
+**Unknowns to pin down in game first** (cheap, no code): how panning and
+zooming are driven (mouse drag? arrow keys? wheel? fixed zoom steps or
+continuous?), whether the window itself moves, whether the image is clipped
+to the window when zoomed, and what the default view is (whole image
+fitted, or 1:1). Note also the client's UI scaling: the game draws menus at
+its "menu resolution" and stretches them to the window, so any coordinates
+found in the menu object are likely in UI space, and the plugin's mouse
+values (`this+0xbc`/`+0xc0`, window client px) need a UI→screen factor
+(window size / menu resolution; reportedly stored in the FFXI registry
+config — verify, do not trust this note).
+
+**Plan, in order of expected payoff.**
+
+1. **Diff the mapframe menu object while panning/zooming.** It is the 0xd4
+   byte object `co_map_find` returns (its address is the second value on
+   `coords debug`'s fifth line; `coords mem #<hex>` dumps 0x100 bytes at
+   any address, `coords mem <frames>` dumps the LuaCore menu structure a
+   few frames later). Dump it at rest, after a pan, after a zoom; whatever
+   changes is the view state, or a pointer to it. Also dump the header at
+   `+4` (name at `+0x46`, so it is the menu definition) and any heap
+   pointers in the object (`coords ptrs #<addr>` finds image pointers to an
+   address). Known fields so far: `+0x10` state (`0xe` = closed), `+0x34`
+   flags, `+0x6e`/`+0x70`/`+0x75` bytes. Menu objects are freed when the
+   window closes, so re-read the address after reopening.
+2. **Static analysis of the live image.** `//ffxidb coords dumpimg` writes
+   the unpacked FFXiMain image RVA-indexed to `C:\ffximain_dump.bin`
+   (`drive_c/ffximain_dump.bin` in the Wine prefix; the on-disk DLL is
+   packed and useless) and prints the base. Load it in Ghidra as a raw x86
+   32-bit binary at that base (absolute pointers inside it are for that
+   base), auto-analyze, then: xrefs to the name constant
+   `"menu    mapframe"` (RVA `0x35d2c0`) and to the guard site `0xb25b4`
+   lead to the map window's open/show code; the window's mouse handler
+   (panning) and key handler (zoom) write the view state; the draw routine
+   reads it and builds the map quad — look for a `512`/`0.5` texture-coord
+   computation or a scale multiply near a `DrawPrimitive`. Record every
+   RVA found in plugin-internals.md "FFXiMain menus" and guard it in
+   `co_ffx_init` like the existing ones (byte-pattern check, feature off on
+   mismatch).
+3. **Last resort: read the quad.** The game's own draws go through the same
+   Direct3D device Windower wraps; hooking `DrawPrimitive(UP)` to catch the
+   call that binds the map texture would give the on-screen quad directly,
+   but it means intercepting the device vtable from the cave, which nothing
+   here does yet. Avoid unless 1–2 fail.
+
+**Once the view state is known:** replace the `MapX..MapH` lookup in
+`co_overlay`'s pointer branch with the live transform (keep the fields as
+an override/fallback or drop them), delete or keep `mapcal`, and show
+nothing (or a hint) when the pointer is outside the visible image. The
+rest — pointer placement, text, style, the draw path while the minimap is
+hidden — is already in place and only needs the in-game check below.
+
+**In-game check of what exists** (do this once the game can be reloaded):
+`//load ffxidb`, enable coords, open the map: the box should follow the
+pointer reading `coords: run mapcal`; `mapcal B-2` then `mapcal O-15` on
+the cells' top-left corners should print a rect and the text should then
+match the edge labels in that view (and go wrong after panning/zooming —
+the point of this section).
 
 ## THE NEXT STEP IS A TEST (do this first)
 
@@ -261,7 +403,7 @@ are gone; an old file's `<X>-1</X>` reads as the offset `-1`.
 ## Config surface (restructured 2026-10-21, awaiting in-game check)
 
 Everything lives under one `<Coords>` block in `settings/FFXIDB.xml`
-(JSON view: `{Coords:{Enabled,Font,FontSize,TextColor,BackgroundColor,X,Y,VAlign,HAlign}}`):
+(JSON view: `{Coords:{Enabled,Font,FontSize,TextColor,BackgroundColor,X,Y,VAlign,HAlign,HideOnMap,FollowOnMap,MapX,MapY,MapW,MapH}}`):
 
 | key | type | default | notes |
 |---|---|---|---|
@@ -270,11 +412,13 @@ Everything lives under one `<Coords>` block in `settings/FFXIDB.xml`
 | `FontSize` | int 1..72 | `12` | |
 | `TextColor` | `#AARRGGBB` / `#RRGGBB` (`#` optional) | `#FFFFFFFF` | |
 | `BackgroundColor` | same | `#A0202020` | |
-| `X` | signed int, `|X| ≤ 16383` | `0` | px offset of the background box from the `HAlign` frame edge; positive moves into the frame (right for `center`) |
-| `Y` | signed int, `|Y| ≤ 16383` | `0` | px offset of the background box from the `VAlign` frame edge; positive moves into the frame (down for `center`). See "Vertical placement" |
+| `X` | signed int, `|X| ≤ 16383` | `0` | offset (UI units, scaled like `FontSize`) of the background box from the `HAlign` frame edge; positive moves into the frame (right for `center`) |
+| `Y` | signed int, `|Y| ≤ 16383` | `0` | offset (UI units, scaled like `FontSize`) of the background box from the `VAlign` frame edge; positive moves into the frame (down for `center`). See "Vertical placement" |
 | `VAlign` | `top` / `bottom` / `center` | `bottom` | which frame edge `Y` is measured from |
 | `HAlign` | `left` / `right` / `center` | `center` | which frame edge `X` is measured from |
 | `HideOnMap` | bool | `true` | skip drawing the minimap and overlay while the game's full-screen map is open |
+| `FollowOnMap` | bool | `true` | while the game's full-screen map is open, draw the overlay just below the mouse pointer showing the map pixel and grid cell under the pointer (same style as under the minimap) |
+| `MapX`, `MapY`, `MapW`, `MapH` | signed int px | `0` | screen rect of the 512 px map image inside the game's full-screen map window; width/height 0 = not calibrated (the overlay then reads `coords: run mapcal`). Set by `coords mapcal`, editable by hand |
 
 Commands (`coords` or `co`; setting names are case-insensitive, values after
 the setting are joined with spaces so `font Segoe UI` works):
@@ -283,6 +427,8 @@ the setting are joined with spaces so `font Segoe UI` works):
 //ffxidb coords                    show every setting
 //ffxidb coords <setting>          show one
 //ffxidb coords <setting> <value>  set, apply to the element, save the file
+//ffxidb coords mapcal [<L-N>]     record a calibration sample for the full-screen map (two complete it)
+//ffxidb coords mapcal reset       discard a pending first sample
 ```
 
 Bad values print `FFXIDB: invalid value …`; unknown settings print the list.
@@ -400,7 +546,9 @@ All overlay code is in `patch/cave.asm`:
 | label | role | hook |
 |---|---|---|
 | `co_create` | create + configure the element | called from `cave_loadtex` (hook `0x10073ced`, every map load) |
-| `co_render` | per-frame: compute, format, update element | hooked at `RenderImpl` `0x10071667` |
+| `co_render` | per-frame hook wrapper around `co_overlay` | hooked at `RenderImpl` `0x10071667` |
+| `co_overlay` | compute (player position, or the pointer's map pixel through the calibrated rect), format, place and draw (or hide) the element; sets the pointer-mode flag `g_co_ptr` | from `co_render` and, while the minimap is hidden by the map, from `cave_mapgate` |
+| `co_mapcal` | `coords mapcal [<L-N>\|reset]`: two-sample fit of the map image's screen rect into `MapX/MapY/MapW/MapH`, then save | command path |
 | `co_style` | push font/size/colours/background to the element | from `co_create`, `cave_apply`, the set command |
 | `cave_unload` | delete the overlay element on plugin unload | hooked at `OnUnload` `0x1006a476` |
 | `co_load_hook`, `co_load_block` | read the `<Coords>` block from the settings file | jmp at section loader `0x1003b3eb` |
@@ -409,13 +557,16 @@ All overlay code is in `patch/cave.asm`:
 | `co_fmt_value`, `co_show_line`, `co_print`, `co_hex8`, `co_strcpy`, `co_join` | formatting and console output | command path |
 | `co_build` | assemble the `(x, y) L-N` string | — |
 | `co_itoa` | signed int → ASCII | — |
-| `co_position` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the frame quad and the box size `g_co_ew`/`g_co_eh` | — |
+| `co_position` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the frame quad and the box size `g_co_ew`/`g_co_eh`; in pointer mode, centred `co_ptr_gap` px below the mouse (`this+0xbc`/`+0xc0`) | — |
+| `cave_mapgate` | per-frame map-open test (`co_map_open`); hides the minimap (`HideOnMap`) and draws the overlay at the pointer while hidden (`FollowOnMap`) | `RenderImpl` `0x10070bbc` |
 | `cave_apply` | reads `Square`, re-applies the overlay style | `ApplySettings` `0x10072479` |
 | `cave_command` | `square`/`sq` toggle; `coords`/`co` show/set | dispatcher `0x10070a54` |
 | `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
 
 Globals live in `cave.asm`'s data section: `g_co_on`, `g_co_label`, `g_co_size`
 / `g_co_sizei`, `g_co_fg`, `g_co_bg`, `g_co_cx`, `g_co_cy`, `g_co_va`, `g_co_ha`,
+`g_co_hidemap`, `g_co_follow`, `g_co_mapopen`, `g_co_ptr`, `g_co_mapx` /
+`g_co_mapy` / `g_co_mapw` / `g_co_maph` (+ `co_map_vars`), `g_cal_n` / `g_cal`,
 `g_co_ew` / `g_co_eh`, `g_co_fontlist` /
 `g_co_font`, the `co_key_tab` setting table, and the text buffers `g_co_out`,
 `g_co_val`, `g_co_join`.

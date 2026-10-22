@@ -57,8 +57,15 @@ Launch, and enable features from the Windower console:
 - `//ffxidb coords` (or `co`) — show every overlay setting;
   `//ffxidb coords <setting>` shows one, `//ffxidb coords <setting> <value>`
   sets it, applies it and saves. Settings: `enabled`, `font`, `fontsize`,
-  `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`. The stock `//ffxidb` help now
+  `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`. The stock `//ffxidb` help now
   lists both commands.
+- `//ffxidb coords mapcal [<L-N>|reset]` — with the game's full-screen map
+  open, calibrates where the map image sits on screen so the pointer
+  overlay can report the map pixel and grid cell under the mouse. Run it
+  twice with the pointer on the top-left corners of two grid cells that are
+  far apart (e.g. `mapcal B-2`, then `mapcal O-15`); with no cell name the
+  pointer is taken to be on your own marker. The result is saved as
+  `MapX`/`MapY`/`MapW`/`MapH`.
 
 Revert: `cp /path/to/FFXIDB.dll.orig /path/to/plugins/FFXIDB.dll`.
 

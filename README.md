@@ -13,9 +13,20 @@ enabled):
   game's full-screen map is open (`//ffxidb coords hideonmap off` to keep
   them). Detected through the game's own menu list; see
   docs/plugin-internals.md "FFXiMain menus".
+- **Pointer coordinates on the main map** — while the full-screen map is
+  open, the overlay (same font and colours) follows the mouse pointer and
+  shows the map pixel and grid cell *under the pointer*, e.g. `(300, 180)
+  J-6`. Needs a one-time calibration of where the game draws the map image:
+  `//ffxidb coords mapcal <L-N>` with the pointer on the top-left corner of
+  grid cell L-N, twice for two cells far apart (or `mapcal` with the
+  pointer on your own marker). `//ffxidb coords followonmap off` disables it.
+  **Work in progress:** the calibration assumes a fixed view, but the
+  game's map can be panned and zoomed, so the numbers are only right in the
+  view that was calibrated; reading the live view from the game is the next
+  step (HANDOFF-coords.md, "NEXT: pointer coordinates").
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
-  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`), `//ffxidb coords
+  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
   <setting> <value>` sets one; they persist as a `<Coords>` block in
   `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
 
