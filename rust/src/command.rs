@@ -1,0 +1,401 @@
+//! `//ffxidb square|sq` and `//ffxidb coords|co ...`, reached from the stock
+//! dispatcher's unknown-command fallthrough. Returns whether the command was
+//! ours; the shim then takes the dispatcher's success exit or runs the stock
+//! "unknown subcommand" path.
+
+use crate::grid::cell_origin;
+use crate::host::{Diag, Host};
+use crate::mapcal::{Outcome, Sample};
+use crate::overlay::Overlay;
+use crate::parse::{ieq, parse_bool, parse_cell, parse_hex, parse_uint};
+use crate::settings::{Coords, KEYS};
+
+/// Longest joined value accepted (the cave's buffer size, kept for parity).
+pub const MAX_VALUE_LEN: usize = 78;
+
+pub const MSG_HEADER: &str = "FFXIDB coords:";
+pub const MSG_UNKNOWN: &str = "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap, followonmap, mapx, mapy, mapw, maph; or 'mapcal [<L-N>|reset]'.";
+pub const MSG_BAD: &str = "FFXIDB: invalid value for that coords setting.";
+pub const MSG_HOOK_ON: &str = "FFXIDB: coords drawn by the cave (hook on).";
+pub const MSG_HOOK_OFF: &str = "FFXIDB: coords drawn by the engine (hook off).";
+pub const MSG_MEM_ARMED: &str = "FFXIDB: coords mem armed; open the map and wait.";
+pub const MSG_CAL1: &str = "FFXIDB: mapcal point 1 taken. Hover a second point (another cell corner or your marker) and run mapcal again.";
+pub const MSG_CAL_CLOSE: &str = "FFXIDB: mapcal points too close or reversed; use points at least one cell apart in both directions.";
+pub const MSG_CAL_RESET: &str = "FFXIDB: mapcal reset.";
+pub const MSG_CAL_BAD: &str = "FFXIDB: mapcal usage: 'coords mapcal' with the pointer on your own marker, or 'coords mapcal <L-N>' with it on the top-left corner of that grid cell.";
+pub const MSG_CAL_DONE: &str = "FFXIDB: mapcal done, map image rect (MapX MapY MapW MapH): ";
+pub const MSG_NO_ART: &str = "FFXIDB: square frame art is not built into ffxidb_rs.dll (build it with FFXIDB_ART_DIR); the frame stays round.";
+
+/// Tokens after the setting name, joined with single spaces and capped.
+fn join_value(tokens: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        out.extend_from_slice(t);
+    }
+    out.truncate(MAX_VALUE_LEN);
+    out
+}
+
+impl Overlay {
+    /// Handle `tokens` (token 0 is the sub-command; the `ffxidb` word is
+    /// already stripped). Returns true when the command was ours.
+    pub fn handle_command(&mut self, host: &mut impl Host, tokens: &[Vec<u8>]) -> bool {
+        let Some(cmd) = tokens.first() else {
+            return false;
+        };
+        if ieq(cmd, b"square") || ieq(cmd, b"sq") {
+            let on = !host.square_flag();
+            host.set_square_flag(on);
+            host.settings_set_bool("Square", on);
+            if on && !host.square_art_ready() {
+                host.print(MSG_NO_ART);
+            }
+            return true;
+        }
+        if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
+            return false;
+        }
+
+        if tokens.len() <= 1 {
+            host.print(MSG_HEADER);
+            for i in 0..KEYS.len() {
+                self.show_line(host, i);
+            }
+            return true;
+        }
+
+        let name = &tokens[1];
+        if let Some(idx) = Coords::find_key(name) {
+            if tokens.len() > 2 {
+                let value = join_value(&tokens[2..]);
+                if self.coords.set(idx, &value).is_err() {
+                    host.print(MSG_BAD);
+                    return true;
+                }
+                host.el_apply_style(&self.style());
+                host.save_settings();
+            }
+            self.show_line(host, idx);
+            return true;
+        }
+
+        let lower = name.to_ascii_lowercase();
+        match lower.as_slice() {
+            b"mapcal" => self.mapcal(host, &tokens[2..]),
+            b"debug" => host.diagnostic(Diag::Debug, &*self),
+            b"hook" => {
+                if tokens.len() > 2 {
+                    match parse_bool(&join_value(&tokens[2..])) {
+                        Some(v) => self.hook_on = v,
+                        None => {
+                            host.print(MSG_BAD);
+                            return true;
+                        }
+                    }
+                } else {
+                    self.hook_on = !self.hook_on;
+                }
+                host.print(if self.hook_on {
+                    MSG_HOOK_ON
+                } else {
+                    MSG_HOOK_OFF
+                });
+            }
+            b"mem" => {
+                if tokens.len() <= 2 {
+                    host.diagnostic(Diag::MemNow, &*self);
+                } else {
+                    let arg = join_value(&tokens[2..]);
+                    if arg.starts_with(b"#") || arg.starts_with(b"0x") {
+                        match parse_hex(&arg) {
+                            Some(a) => host.diagnostic(Diag::MemAt(a), &*self),
+                            None => host.print(MSG_BAD),
+                        }
+                    } else {
+                        match parse_uint(&arg) {
+                            Some(n) => {
+                                self.mem_delay = n;
+                                host.print(MSG_MEM_ARMED);
+                            }
+                            None => host.print(MSG_BAD),
+                        }
+                    }
+                }
+            }
+            b"find" => host.diagnostic(Diag::Find, &*self),
+            b"ptrs" => {
+                if tokens.len() <= 2 {
+                    host.print(MSG_BAD);
+                } else {
+                    match parse_hex(&join_value(&tokens[2..])) {
+                        Some(a) => host.diagnostic(Diag::Ptrs(a), &*self),
+                        None => host.print(MSG_BAD),
+                    }
+                }
+            }
+            b"dumpimg" => host.diagnostic(Diag::DumpImg, &*self),
+            _ => host.print(MSG_UNKNOWN),
+        }
+        true
+    }
+
+    fn show_line(&self, host: &mut impl Host, idx: usize) {
+        host.print(&format!("  {}: {}", KEYS[idx], self.coords.format(idx)));
+    }
+
+    /// `coords mapcal [<L-N> | reset]`
+    fn mapcal(&mut self, host: &mut impl Host, args: &[Vec<u8>]) {
+        let map = if args.is_empty() {
+            // the pointer is on the player's own marker
+            self.last.map_pos
+        } else {
+            let arg = join_value(args);
+            if ieq(&arg, b"reset") {
+                self.cal.reset();
+                host.print(MSG_CAL_RESET);
+                return;
+            }
+            match parse_cell(&arg) {
+                Some((letter, number)) => cell_origin(letter, number),
+                None => {
+                    host.print(MSG_CAL_BAD);
+                    return;
+                }
+            }
+        };
+        match self.cal.add(Sample {
+            mouse: host.mouse(),
+            map,
+        }) {
+            Outcome::FirstTaken => host.print(MSG_CAL1),
+            Outcome::TooClose => host.print(MSG_CAL_CLOSE),
+            Outcome::Rect(r) => {
+                self.coords.map_rect = r;
+                host.save_settings();
+                host.print(&format!("{MSG_CAL_DONE}{} {} {} {}", r.x, r.y, r.w, r.h));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::tests::MockHost;
+    use crate::settings::{MapRect, VAlign};
+
+    fn toks(s: &str) -> Vec<Vec<u8>> {
+        s.split(' ').map(|t| t.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn unrelated_commands_are_not_ours() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        assert!(!o.handle_command(&mut h, &toks("zoom 50")));
+        assert!(!o.handle_command(&mut h, &[]));
+        assert!(h.printed.is_empty());
+    }
+
+    #[test]
+    fn square_toggles_and_persists() {
+        let mut o = Overlay::default();
+        let mut h = MockHost {
+            art_ready: true,
+            ..MockHost::typical()
+        };
+        assert!(o.handle_command(&mut h, &toks("square")));
+        assert!(h.square);
+        assert_eq!(h.bools.get("Square"), Some(&true));
+        assert!(o.handle_command(&mut h, &toks("SQ")));
+        assert!(!h.square);
+        assert_eq!(h.bools.get("Square"), Some(&false));
+        assert!(h.printed.is_empty());
+    }
+
+    #[test]
+    fn square_without_art_warns() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("sq"));
+        assert_eq!(h.printed, vec![MSG_NO_ART.to_string()]);
+        assert!(
+            h.square,
+            "the flag is still set; the texture choice falls back to round"
+        );
+    }
+
+    #[test]
+    fn coords_alone_lists_every_setting() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        assert!(o.handle_command(&mut h, &toks("coords")));
+        assert_eq!(h.printed.len(), 1 + KEYS.len());
+        assert_eq!(h.printed[0], MSG_HEADER);
+        assert_eq!(h.printed[1], "  Enabled: false");
+        assert_eq!(h.printed[5], "  BackgroundColor: #A0202020");
+        assert_eq!(h.printed[15], "  MapH: 0");
+        assert_eq!(h.saves, 0);
+    }
+
+    #[test]
+    fn show_one_set_one() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        assert!(o.handle_command(&mut h, &toks("co fontsize")));
+        assert_eq!(h.printed, vec!["  FontSize: 12"]);
+        h.printed.clear();
+        assert!(o.handle_command(&mut h, &toks("co FontSize 18")));
+        assert_eq!(o.coords.font_size, 18);
+        assert_eq!(h.printed, vec!["  FontSize: 18"]);
+        assert_eq!(h.saves, 1, "set saves the file");
+        assert_eq!(h.styles.len(), 1, "set restyles the element");
+        assert_eq!(h.styles[0].font_size, 18.0);
+    }
+
+    #[test]
+    fn multi_word_values_are_joined() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co font Times New Roman"));
+        assert_eq!(o.coords.font.as_deref(), Some("Times New Roman"));
+        o.handle_command(&mut h, &toks("co y - 1"));
+        assert_eq!(o.coords.y, -1, "a split sign still parses");
+        o.handle_command(&mut h, &toks("co valign Top"));
+        assert_eq!(o.coords.valign, VAlign::Top);
+    }
+
+    #[test]
+    fn bad_values_report_and_do_not_save() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co fontsize 99"));
+        assert_eq!(h.printed, vec![MSG_BAD]);
+        assert_eq!(o.coords.font_size, 12);
+        assert_eq!(h.saves, 0);
+        h.printed.clear();
+        o.handle_command(&mut h, &toks("co nosuchkey 1"));
+        assert_eq!(h.printed, vec![MSG_UNKNOWN]);
+    }
+
+    #[test]
+    fn enable_disable() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co enabled true"));
+        assert!(o.coords.enabled);
+        o.handle_command(&mut h, &toks("co enabled off"));
+        assert!(!o.coords.enabled);
+        assert_eq!(h.saves, 2);
+    }
+
+    #[test]
+    fn hook_subcommand() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co hook"));
+        assert!(!o.hook_on);
+        assert_eq!(h.printed.last().unwrap(), MSG_HOOK_OFF);
+        o.handle_command(&mut h, &toks("co hook on"));
+        assert!(o.hook_on);
+        assert_eq!(h.printed.last().unwrap(), MSG_HOOK_ON);
+        o.handle_command(&mut h, &toks("co hook maybe"));
+        assert_eq!(h.printed.last().unwrap(), MSG_BAD);
+    }
+
+    #[test]
+    fn diagnostics_dispatch() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co debug"));
+        o.handle_command(&mut h, &toks("co mem"));
+        o.handle_command(&mut h, &toks("co mem #1a2b"));
+        o.handle_command(&mut h, &toks("co find"));
+        o.handle_command(&mut h, &toks("co ptrs 0xdead"));
+        o.handle_command(&mut h, &toks("co dumpimg"));
+        assert_eq!(
+            h.diags,
+            vec![
+                Diag::Debug,
+                Diag::MemNow,
+                Diag::MemAt(0x1a2b),
+                Diag::Find,
+                Diag::Ptrs(0xdead),
+                Diag::DumpImg
+            ]
+        );
+        o.handle_command(&mut h, &toks("co mem 5"));
+        assert_eq!(o.mem_delay, 5);
+        assert_eq!(h.printed.last().unwrap(), MSG_MEM_ARMED);
+        o.handle_command(&mut h, &toks("co ptrs"));
+        assert_eq!(h.printed.last().unwrap(), MSG_BAD);
+    }
+
+    #[test]
+    fn mapcal_two_cells_saves_the_rect() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        // the image is drawn at (100, 50) scaled 2x
+        let at = |m: (f32, f32)| (100.0 + m.0 * 2.0, 50.0 + m.1 * 2.0);
+        h.mouse = at(cell_origin(1, 2));
+        o.handle_command(&mut h, &toks("co mapcal B-2"));
+        assert_eq!(h.printed.last().unwrap(), MSG_CAL1);
+        h.mouse = at(cell_origin(14, 15));
+        o.handle_command(&mut h, &toks("co mapcal O-15"));
+        assert_eq!(
+            o.coords.map_rect,
+            MapRect {
+                x: 100,
+                y: 50,
+                w: 1024,
+                h: 1024
+            }
+        );
+        assert_eq!(h.saves, 1);
+        assert_eq!(
+            h.printed.last().unwrap(),
+            &format!("{MSG_CAL_DONE}100 50 1024 1024")
+        );
+    }
+
+    #[test]
+    fn mapcal_on_the_player_marker_and_reset() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.last.map_pos = (200.0, 300.0);
+        h.mouse = (600.0, 650.0); // 1:1 at (400, 350)
+        o.handle_command(&mut h, &toks("co mapcal"));
+        assert_eq!(o.cal.samples_taken(), 1);
+        o.handle_command(&mut h, &toks("co mapcal reset"));
+        assert_eq!(o.cal.samples_taken(), 0);
+        assert_eq!(h.printed.last().unwrap(), MSG_CAL_RESET);
+        o.handle_command(&mut h, &toks("co mapcal"));
+        h.mouse = (416.0, 366.0);
+        o.handle_command(&mut h, &toks("co mapcal A-1"));
+        assert_eq!(
+            o.coords.map_rect,
+            MapRect {
+                x: 400,
+                y: 350,
+                w: 512,
+                h: 512
+            }
+        );
+    }
+
+    #[test]
+    fn mapcal_rejects_bad_cells_and_close_points() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.handle_command(&mut h, &toks("co mapcal Q-99"));
+        assert_eq!(h.printed.last().unwrap(), MSG_CAL_BAD);
+        h.mouse = (0.0, 0.0);
+        o.handle_command(&mut h, &toks("co mapcal A-1"));
+        o.handle_command(&mut h, &toks("co mapcal A-2"));
+        assert_eq!(h.printed.last().unwrap(), MSG_CAL_CLOSE);
+        assert_eq!(h.saves, 0);
+    }
+}

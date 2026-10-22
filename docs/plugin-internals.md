@@ -6,7 +6,10 @@ C with [decompiling.md](decompiling.md); this file is the map to it.
 
 There is no source — the Windower `Plugins` GitHub repo is private — and the
 plugin's PDB path (`D:\a\Plugins\Plugins\...`) confirms it. Everything below was
-read out of the binary.
+read out of the binary. The numbers the patch actually uses are restated as
+constants in `rust/src/offsets.rs` (features) and at the top of
+`patch/cave.asm` (hook sites and return addresses); this file is where their
+derivation lives.
 
 ## Plugin SDK (how Windower loads the plugin)
 

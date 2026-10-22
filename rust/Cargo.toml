@@ -1,0 +1,22 @@
+[package]
+name = "ffxidb_rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Feature code for the FFXIDB minimap patch; loaded by the code cave in the patched FFXIDB.dll"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 1

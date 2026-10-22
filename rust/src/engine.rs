@@ -1,0 +1,551 @@
+//! The real [`Host`]: the plugin object, the stock FFXIDB routines, Hook.dll's
+//! text element, the Windower core services and FFXiMain, all through raw
+//! pointers. Every offset comes from [`crate::offsets`]; every call mirrors
+//! one the stock plugin (or the former assembly) makes. This is the only
+//! file, with `debug.rs`, that dereferences game memory.
+
+use std::mem::transmute;
+use std::ptr::{copy_nonoverlapping, read_unaligned, write_unaligned};
+
+use crate::art;
+use crate::hookdll::{self, HookRoutines};
+use crate::host::{Diag, Host, Style};
+use crate::layout::Frame;
+use crate::mem::Mem;
+use crate::menu::FfxState;
+use crate::msvc::SsoString;
+use crate::offsets::tex::*;
+use crate::offsets::tixml;
+use crate::offsets::{
+    core, rva, text, this as fld, FALLBACK_FONT, FONT_WEIGHT_NORMAL, OVERLAY_ELEMENT,
+};
+use crate::overlay::Overlay;
+use crate::winapi::module_base;
+use crate::xml::{write_coords_block, XmlSink};
+use crate::{api, debug};
+
+// ---------------------------------------------------------------------------
+// raw memory
+
+/// The process itself. Reads of bad pointers fault, exactly as the stock code
+/// (and the assembly) would.
+pub struct RealMem;
+
+impl Mem for RealMem {
+    fn read(&self, addr: u32, out: &mut [u8]) -> bool {
+        unsafe { copy_nonoverlapping(addr as usize as *const u8, out.as_mut_ptr(), out.len()) };
+        true
+    }
+    fn write(&mut self, addr: u32, data: &[u8]) -> bool {
+        unsafe { copy_nonoverlapping(data.as_ptr(), addr as usize as *mut u8, data.len()) };
+        true
+    }
+}
+
+#[inline]
+pub fn rd8(a: u32) -> u8 {
+    unsafe { read_unaligned(a as usize as *const u8) }
+}
+#[inline]
+pub fn rd32(a: u32) -> u32 {
+    unsafe { read_unaligned(a as usize as *const u32) }
+}
+#[inline]
+pub fn rdf(a: u32) -> f32 {
+    f32::from_bits(rd32(a))
+}
+#[inline]
+pub fn wr8(a: u32, v: u8) {
+    unsafe { write_unaligned(a as usize as *mut u8, v) }
+}
+
+/// `[[obj] + slot]`: a method pointer out of an object's vtable.
+#[inline]
+fn vslot(obj: u32, slot: u32) -> u32 {
+    rd32(rd32(obj) + slot)
+}
+
+/// NUL-terminated copy of a string for the engine (interior NULs dropped).
+fn cstr(s: &str) -> Vec<u8> {
+    let mut v: Vec<u8> = s.bytes().filter(|&b| b != 0).collect();
+    v.push(0);
+    v
+}
+
+// ---------------------------------------------------------------------------
+// calling conventions
+//
+// Stock FFXIDB helpers are MSVC thiscall (ecx = this, rest on the stack,
+// callee cleans). Engine/Hook.dll interface methods are stdcall with the
+// object as the first stack argument ("push args, push object last").
+// `sprite_create` is cdecl.
+
+type ThisCall0 = unsafe extern "thiscall" fn(this: u32);
+type SettingsNodeFn = unsafe extern "thiscall" fn(tree: u32, key: *const SsoString) -> u32;
+type GetBoolFn = unsafe extern "thiscall" fn(node: u32) -> u8;
+type SetBoolFn = unsafe extern "thiscall" fn(node: u32, value: *const u8);
+type MapCoordsFn =
+    unsafe extern "thiscall" fn(mapdata: u32, out: *mut [f32; 2], entity: u32) -> *mut f32;
+type SpriteCreateFn =
+    unsafe extern "C" fn(out: *mut u32, device: u32, factory: u32, decoder: u32) -> *mut u32;
+type SpriteStoreFn = unsafe extern "thiscall" fn(dest: *mut u32, tmp: *mut u32) -> *mut u32;
+type XmlCtorFn = unsafe extern "thiscall" fn(temp: *mut u8, text: *const u8) -> *mut u8;
+type XmlInsertFn = unsafe extern "thiscall" fn(parent: u32, node: *const u8) -> u32;
+type XmlDtorFn = unsafe extern "thiscall" fn(temp: *mut u8);
+type ToElementFn = unsafe extern "thiscall" fn(node: u32) -> u32;
+
+type Std1 = unsafe extern "system" fn(u32) -> u32;
+type Std2 = unsafe extern "system" fn(u32, u32) -> u32;
+type Std3 = unsafe extern "system" fn(u32, u32, u32) -> u32;
+type Std5 = unsafe extern "system" fn(u32, u32, u32, u32, u32) -> u32;
+type StdF1 = unsafe extern "system" fn(u32, f32) -> u32;
+type StdF2 = unsafe extern "system" fn(u32, f32, f32) -> u32;
+type StdOut2 = unsafe extern "system" fn(u32, *mut f32, *mut f32) -> u32;
+
+macro_rules! at {
+    ($t:ty, $addr:expr) => {
+        transmute::<u32, $t>($addr)
+    };
+}
+
+// ---------------------------------------------------------------------------
+// persistent glue state (lives in the exports' static, across frames)
+
+pub struct Glue {
+    /// The overlay text element, 0 until created.
+    pub label: u32,
+    pub hk: Option<HookRoutines>,
+    /// Square sprites ([`api::TEX_MASK`], [`api::TEX_FRAME`]); dword 0 is the
+    /// texture. Boxed so their address is stable for the engine.
+    pub sprites: Box<[[u32; SPRITE_DWORDS]; 2]>,
+    pub sprites_ok: bool,
+    pub ffx: FfxState,
+    /// `SetFont(el, 2, names)` keeps pointing at these, so they are stable too.
+    font_buf: Box<[u8; 64]>,
+    font_list: Box<[u32; 4]>,
+}
+
+static FALLBACK_FONT_Z: &[u8] = b"Arial\0";
+const _: () = assert!(FALLBACK_FONT.len() + 1 == FALLBACK_FONT_Z.len());
+
+impl Default for Glue {
+    fn default() -> Self {
+        Glue {
+            label: 0,
+            hk: None,
+            sprites: Box::new([[0; SPRITE_DWORDS]; 2]),
+            sprites_ok: false,
+            ffx: FfxState::default(),
+            font_buf: Box::new([0; 64]),
+            font_list: Box::new([0; 4]),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the host
+
+pub struct RealHost<'a> {
+    /// The FfxiDB object (0 for the two hooks that have none: load/save).
+    pub this: u32,
+    /// Load address of the patched FFXIDB.dll.
+    pub base: u32,
+    pub glue: &'a mut Glue,
+    /// Set by `save_settings`; the export performs the save after the state
+    /// lock is released, because the stock save re-enters us (`save_global`).
+    pub save_requested: bool,
+}
+
+impl<'a> RealHost<'a> {
+    pub fn new(this: u32, base: u32, glue: &'a mut Glue) -> Self {
+        RealHost {
+            this,
+            base,
+            glue,
+            save_requested: false,
+        }
+    }
+
+    fn core(&self) -> u32 {
+        rd32(self.this + fld::CORE)
+    }
+
+    /// The settings tree object lives *inside* the core context.
+    fn settings_tree(&self) -> u32 {
+        self.core() + core::SETTINGS_TREE
+    }
+
+    fn settings_node(&self, key: &str) -> Option<u32> {
+        let key = SsoString::new(key)?;
+        unsafe {
+            Some(at!(SettingsNodeFn, self.base + rva::SETTINGS_NODE)(
+                self.settings_tree(),
+                &key,
+            ))
+        }
+    }
+
+    fn el(&self) -> u32 {
+        self.glue.label
+    }
+
+    // --- element lifecycle (called from the exports) -----------------------
+
+    /// GetOrCreate the overlay element, resolve Hook.dll's routines, set the
+    /// weight. Idempotent: the collection returns the existing element.
+    pub fn create_element(&mut self) {
+        let svc = rd32(self.core() + core::TEXT_SERVICE);
+        let name = cstr(OVERLAY_ELEMENT);
+        unsafe {
+            let coll = at!(Std1, vslot(svc, text::SERVICE_GET_COLLECTION))(svc);
+            let el =
+                at!(Std2, vslot(coll, text::COLLECTION_GET_OR_CREATE))(coll, name.as_ptr() as u32);
+            self.glue.label = el;
+            self.glue.hk = hookdll::resolve(&RealMem, el);
+            if el != 0 {
+                at!(Std2, vslot(el, text::SET_WEIGHT))(el, FONT_WEIGHT_NORMAL);
+            }
+        }
+    }
+
+    /// Delete the element the way the stock OnUnload deletes its own label.
+    pub fn delete_element(&mut self) {
+        let core = rd32(self.this + fld::CORE_UNLOAD);
+        let svc = rd32(core + core::TEXT_SERVICE);
+        let name = cstr(OVERLAY_ELEMENT);
+        unsafe {
+            let coll = at!(Std1, vslot(svc, text::SERVICE_GET_COLLECTION))(svc);
+            at!(Std2, vslot(coll, text::COLLECTION_DELETE))(coll, name.as_ptr() as u32);
+        }
+        self.glue.label = 0;
+        self.glue.hk = None;
+    }
+
+    // --- square sprites ----------------------------------------------------
+
+    /// Decode the embedded PNGs into sprites through the plugin's own texture
+    /// factory (the path the stock resources 101..106 take). Runs on every
+    /// map load, like the stock sprites.
+    pub fn build_sprites(&mut self) {
+        self.glue.sprites_ok = false;
+        if !art::HAVE_ART {
+            return;
+        }
+        let holder = self.this + fld::TEX_FACTORY;
+        let factory = rd32(holder);
+        let device = rd32(holder + 8);
+        if factory == 0 {
+            return;
+        }
+        let base = self.base;
+        let mut ok = true;
+        for (i, png) in [
+            (api::TEX_MASK as usize, art::MASK_PNG),
+            (api::TEX_FRAME as usize, art::FRAME_PNG),
+        ] {
+            ok &= unsafe {
+                make_sprite(
+                    base,
+                    factory,
+                    device,
+                    png,
+                    self.glue.sprites[i].as_mut_ptr(),
+                )
+            };
+        }
+        self.glue.sprites_ok = ok;
+    }
+
+    /// Release the square textures (store an empty sprite over each).
+    pub fn release_sprites(&mut self) {
+        for s in self.glue.sprites.iter_mut() {
+            if s[0] != 0 {
+                let mut empty = [0u32; SPRITE_DWORDS];
+                unsafe {
+                    at!(SpriteStoreFn, self.base + rva::SPRITE_STORE)(
+                        s.as_mut_ptr(),
+                        empty.as_mut_ptr(),
+                    )
+                };
+            }
+        }
+        self.glue.sprites_ok = false;
+    }
+
+    /// The square texture for `which`, when square mode is on and the art
+    /// was built; else None (bind the stock texture).
+    pub fn square_texture(&self, which: u32) -> Option<u32> {
+        if self.square_flag() && self.glue.sprites_ok && (which as usize) < 2 {
+            Some(self.glue.sprites[which as usize][0])
+        } else {
+            None
+        }
+    }
+
+    // --- settings file -----------------------------------------------------
+
+    /// Append the `<Coords>` block under `global` with the plugin's TinyXML.
+    pub fn save_block(&mut self, global: u32, coords: &crate::settings::Coords) {
+        let mut sink = RealXml { base: self.base };
+        write_coords_block(&mut sink, global, coords);
+    }
+}
+
+/// Decode one PNG into `dest` through the plugin's texture factory: create a
+/// decoder, feed it the bytes, build the sprite, release the decoder, store.
+/// The path the stock resources 101..106 take.
+unsafe fn make_sprite(base: u32, factory: u32, device: u32, png: &[u8], dest: *mut u32) -> bool {
+    let mut decoder: u32 = 0;
+    at!(
+        unsafe extern "system" fn(u32, *mut u32),
+        vslot(factory, FACTORY_CREATE_DECODER)
+    )(factory, &mut decoder);
+    if decoder == 0 {
+        return false;
+    }
+    at!(
+        unsafe extern "system" fn(u32, *const u8, u32),
+        vslot(decoder, DECODER_INIT_MEMORY)
+    )(decoder, png.as_ptr(), png.len() as u32);
+    let mut tmp = [0u32; SPRITE_DWORDS];
+    at!(SpriteCreateFn, base + rva::SPRITE_CREATE)(tmp.as_mut_ptr(), device, factory, decoder);
+    at!(
+        unsafe extern "system" fn(u32),
+        vslot(decoder, DECODER_RELEASE)
+    )(decoder);
+    at!(SpriteStoreFn, base + rva::SPRITE_STORE)(dest, tmp.as_mut_ptr());
+    read_unaligned(dest) != 0
+}
+
+/// The stock texture for `which`, straight off the object (what the stock
+/// `push [esi+field]` would have bound).
+pub fn stock_texture(this: u32, which: u32) -> u32 {
+    match which {
+        api::TEX_MASK => rd32(this + fld::MASK_SPRITE),
+        _ => rd32(this + fld::FRAME_SPRITE),
+    }
+}
+
+/// Console print with nothing but the plugin object (for failure reports).
+pub fn print_raw(this: u32, line: &str) {
+    let core = rd32(this + fld::CORE);
+    let svc = rd32(core + core::CHAT_SERVICE);
+    let s = cstr(line);
+    unsafe { at!(Std2, vslot(svc, text::CHAT_PRINT))(svc, s.as_ptr() as u32) };
+}
+
+/// The stock full settings rewrite (what `//ffxidb save` does). It calls back
+/// into `save_global`, so it must not run while the state lock is held.
+pub fn save_all_raw(this: u32, base: u32) {
+    let tree = rd32(this + fld::CORE) + core::SETTINGS_TREE;
+    unsafe { at!(ThisCall0, base + rva::SAVE_ALL)(tree) };
+}
+
+impl Host for RealHost<'_> {
+    fn square_flag(&self) -> bool {
+        rd8(self.this + fld::SQUARE_FLAG) & 1 != 0
+    }
+    fn set_square_flag(&mut self, on: bool) {
+        wr8(self.this + fld::SQUARE_FLAG, on as u8);
+    }
+    fn square_art_ready(&self) -> bool {
+        self.glue.sprites_ok
+    }
+    fn frame(&self) -> Frame {
+        Frame {
+            left: rdf(self.this + fld::FRAME_LEFT),
+            top: rdf(self.this + fld::FRAME_TOP),
+            ppu: rdf(self.this + fld::PPU),
+            w_units: rdf(self.this + fld::FRAME_W),
+            h_units: rdf(self.this + fld::FRAME_H),
+        }
+    }
+    fn ui_scale(&self) -> f32 {
+        rdf(self.this + fld::UI_SCALE)
+    }
+    fn mouse(&self) -> (f32, f32) {
+        (rdf(self.this + fld::MOUSE_X), rdf(self.this + fld::MOUSE_Y))
+    }
+    fn map_loaded(&self) -> bool {
+        rd8(self.this + fld::MAP_LOADED) != 0
+    }
+    fn player_map_pos(&self) -> Option<(f32, f32)> {
+        // entity = core->entities[core->player->index], then the stock
+        // world -> map transform, as the dot placement does it
+        let c = self.core();
+        let player = rd32(c + core::PLAYER);
+        let arr = rd32(c + core::ENTITY_ARRAY);
+        if player == 0 || arr == 0 {
+            return None;
+        }
+        let idx = rd32(player + 4);
+        if !(1..=0x8ff).contains(&idx) {
+            return None;
+        }
+        let entity = rd32(arr + idx * 4);
+        if entity == 0 {
+            return None;
+        }
+        let mut out = [0f32; 2];
+        unsafe {
+            at!(MapCoordsFn, self.base + rva::MAP_COORDS)(c + core::MAP_DATA, &mut out, entity)
+        };
+        Some((out[0], out[1]))
+    }
+
+    fn settings_get_bool(&self, key: &str) -> bool {
+        match self.settings_node(key) {
+            Some(node) if node != 0 => unsafe {
+                at!(GetBoolFn, self.base + rva::GET_BOOL)(node) != 0
+            },
+            _ => false,
+        }
+    }
+    fn settings_set_bool(&mut self, key: &str, value: bool) {
+        if let Some(node) = self.settings_node(key) {
+            if node != 0 {
+                let v = value as u8;
+                unsafe { at!(SetBoolFn, self.base + rva::SET_BOOL)(node, &v) };
+            }
+        }
+    }
+    fn save_settings(&mut self) {
+        self.save_requested = true;
+    }
+
+    fn print(&mut self, line: &str) {
+        if self.this != 0 {
+            print_raw(self.this, line);
+        }
+    }
+
+    fn element_exists(&self) -> bool {
+        self.el() != 0
+    }
+    fn el_set_text(&mut self, s: &str) {
+        let z = cstr(s);
+        unsafe { at!(Std2, vslot(self.el(), text::SET_TEXT))(self.el(), z.as_ptr() as u32) };
+    }
+    fn el_set_visible(&mut self, on: bool) {
+        unsafe { at!(Std2, vslot(self.el(), text::SET_VISIBLE))(self.el(), on as u32) };
+    }
+    fn el_update(&mut self) {
+        if let Some(hk) = self.glue.hk {
+            unsafe { at!(ThisCall0, hk.update)(self.el()) };
+        }
+    }
+    fn el_get_size(&self) -> (f32, f32) {
+        let (mut w, mut h) = (0f32, 0f32);
+        unsafe { at!(StdOut2, vslot(self.el(), text::GET_SIZE))(self.el(), &mut w, &mut h) };
+        (w, h)
+    }
+    fn el_get_extents(&self) -> (f32, f32) {
+        let (mut w, mut h) = (0f32, 0f32);
+        unsafe { at!(StdOut2, vslot(self.el(), text::GET_EXTENTS))(self.el(), &mut w, &mut h) };
+        (w, h)
+    }
+    fn el_set_location(&mut self, x: f32, y: f32) {
+        unsafe { at!(StdF2, vslot(self.el(), text::SET_LOCATION))(self.el(), x, y) };
+    }
+    fn el_can_draw(&self) -> bool {
+        self.glue.hk.is_some()
+    }
+    fn el_draw(&mut self) {
+        // The draw routine requires the draw-pass visibility byte; set it for
+        // our draw only and clear it so the engine's own pass (which runs
+        // before OnRender) skips the element next frame.
+        if let Some(hk) = self.glue.hk {
+            let el = self.el();
+            wr8(el + text::DRAW_VISIBLE, 1);
+            unsafe { at!(ThisCall0, hk.draw)(el) };
+            wr8(el + text::DRAW_VISIBLE, 0);
+        }
+    }
+    fn el_apply_style(&mut self, style: &Style) {
+        let el = self.el();
+        if el == 0 {
+            return;
+        }
+        let name = style.font.as_bytes();
+        let n = name.len().min(63);
+        self.glue.font_buf[..n].copy_from_slice(&name[..n]);
+        self.glue.font_buf[n] = 0;
+        self.glue.font_list[0] = self.glue.font_buf.as_ptr() as u32;
+        self.glue.font_list[1] = FALLBACK_FONT_Z.as_ptr() as u32;
+        self.glue.font_list[2] = 0;
+        self.glue.font_list[3] = 0;
+        let argb = |c: u32| (c >> 24 & 0xff, c >> 16 & 0xff, c >> 8 & 0xff, c & 0xff);
+        let (fa, fr, fg, fb) = argb(style.text_color);
+        let (ba, br, bg, bb) = argb(style.bg_color);
+        unsafe {
+            at!(Std3, vslot(el, text::SET_FONT))(el, 2, self.glue.font_list.as_ptr() as u32);
+            at!(StdF1, vslot(el, text::SET_FONT_SIZE))(el, style.font_size);
+            at!(Std5, vslot(el, text::SET_COLOR))(el, fa, fr, fg, fb);
+            at!(Std5, vslot(el, text::SET_BG_COLOR))(el, ba, br, bg, bb);
+            at!(StdF1, vslot(el, text::SET_BG_BORDER))(el, style.bg_border);
+            at!(Std2, vslot(el, text::SET_BG_VISIBLE))(el, 1);
+        }
+    }
+
+    fn map_window_open(&mut self) -> bool {
+        self.glue.ffx.init(&RealMem, module_base("FFXiMain.dll"));
+        self.glue.ffx.map_is_open(&RealMem)
+    }
+
+    fn diagnostic(&mut self, what: Diag, overlay: &Overlay) {
+        debug::run(self, what, overlay);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TinyXML through the plugin's own routines
+//
+// Copied from how the stock full save writes `global`: build a stack temp,
+// InsertEndChild clones it, destroy the temp. There is no TiXmlText
+// constructor in the image, so the text temp is built with the TiXmlComment
+// constructor (same layout) and re-typed before cloning: Clone() is virtual,
+// and a comment-typed temp produced `<Enabled><!--true--></Enabled>`, which
+// the loader read as empty (the 2026-10-21 persistence bug).
+
+struct RealXml {
+    base: u32,
+}
+
+#[repr(C, align(4))]
+struct ElemTemp([u8; tixml::ELEM_TEMP_SIZE]);
+#[repr(C, align(4))]
+struct TextTemp([u8; tixml::TEXT_TEMP_SIZE]);
+
+impl XmlSink for RealXml {
+    fn add_element(&mut self, parent: u32, name: &str) -> u32 {
+        let z = cstr(name);
+        let mut t = ElemTemp([0; tixml::ELEM_TEMP_SIZE]);
+        let p = t.0.as_mut_ptr();
+        unsafe {
+            at!(XmlCtorFn, self.base + rva::XML_ELEM_CTOR)(p, z.as_ptr());
+            let node = at!(XmlInsertFn, self.base + rva::XML_INSERT)(parent, p);
+            let elem = at!(ToElementFn, vslot(node, 0x14))(node);
+            // destroy the temp the way the stock code does
+            write_unaligned(p as *mut u32, self.base + rva::VT_XML_ELEM);
+            at!(XmlDtorFn, self.base + rva::XML_ELEM_DTOR)(p);
+            at!(XmlDtorFn, self.base + rva::XML_ATTR_DTOR)(p.add(tixml::ATTR_SET as usize));
+            at!(XmlDtorFn, self.base + rva::XML_NODE_DTOR)(p);
+            elem
+        }
+    }
+
+    fn add_text(&mut self, parent: u32, s: &str) {
+        let z = cstr(s);
+        let mut t = TextTemp([0; tixml::TEXT_TEMP_SIZE]);
+        let p = t.0.as_mut_ptr();
+        unsafe {
+            at!(XmlCtorFn, self.base + rva::XML_COMMENT_CTOR)(p, z.as_ptr());
+            write_unaligned(p as *mut u32, self.base + rva::VT_XML_TEXT);
+            write_unaligned(p.add(tixml::TYPE as usize) as *mut u32, tixml::T_TEXT);
+            write_unaligned(p.add(tixml::TEXT_CDATA as usize) as *mut u32, 0);
+            at!(XmlInsertFn, self.base + rva::XML_INSERT)(parent, p);
+            write_unaligned(p as *mut u32, self.base + rva::VT_XML_TEXT);
+            at!(XmlDtorFn, self.base + rva::XML_NODE_DTOR)(p);
+        }
+    }
+}

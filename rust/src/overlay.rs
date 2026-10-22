@@ -1,0 +1,531 @@
+//! The coordinate overlay and the game-map gate: everything that happens per
+//! frame, written against [`Host`] so it runs under test with a mock.
+
+use crate::art::SQUARE_INSETS;
+use crate::grid::{format_coords, map_px_from_screen};
+use crate::host::{Diag, Host, Style};
+use crate::layout::{frame_position, pointer_position, Insets};
+use crate::mapcal::Calibrator;
+use crate::offsets::{BG_BORDER_PX, POINTER_GAP_PX, ROUND_INSETS};
+use crate::settings::Coords;
+
+pub const UNCALIBRATED_TEXT: &str = "coords: run mapcal";
+
+/// Values from the last frame, kept for `coords debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Last {
+    pub map_pos: (f32, f32),
+    pub x: i32,
+    pub y: i32,
+    pub px: f32,
+    pub py: f32,
+    pub text_w: f32,
+    pub text_h: f32,
+    pub box_w: f32,
+    pub box_h: f32,
+}
+
+#[derive(Debug)]
+pub struct Overlay {
+    pub coords: Coords,
+    pub cal: Calibrator,
+    /// `coords hook on|off`: draw the element ourselves after the map (true)
+    /// or leave it to the engine's text pass (false, debugging aid).
+    pub hook_on: bool,
+    /// This frame: the game's map window is open (set by `map_gate`).
+    pub map_open: bool,
+    /// This frame: the overlay follows the pointer (map open + FollowOnMap).
+    pub pointer_mode: bool,
+    /// `coords mem <frames>`: frames until a delayed memory dump; 0 = off.
+    pub mem_delay: u32,
+    pub last: Last,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            coords: Coords::default(),
+            cal: Calibrator::default(),
+            hook_on: true,
+            map_open: false,
+            pointer_mode: false,
+            mem_delay: 0,
+            last: Last::default(),
+        }
+    }
+}
+
+impl Overlay {
+    pub fn style(&self) -> Style {
+        Style {
+            font: self.coords.font_name().to_string(),
+            font_size: self.coords.font_size as f32,
+            text_color: self.coords.text_color,
+            bg_color: self.coords.bg_color,
+            bg_border: BG_BORDER_PX,
+        }
+    }
+
+    /// `FfxiDB::ApplySettings`: the square flag comes from the stock settings
+    /// tree (`Square`), and the overlay's appearance is pushed again (the
+    /// `<Coords>` values themselves arrived through the loader hook).
+    pub fn apply_settings(&mut self, host: &mut impl Host) {
+        let square = host.settings_get_bool("Square");
+        host.set_square_flag(square);
+        host.el_apply_style(&self.style());
+    }
+
+    /// Tail of `RenderImpl`, every frame the minimap is drawn.
+    pub fn render(&mut self, host: &mut impl Host) {
+        if self.mem_delay > 0 {
+            self.mem_delay -= 1;
+            if self.mem_delay == 0 {
+                host.diagnostic(Diag::MemNow, &*self);
+            }
+        }
+        self.overlay(host);
+    }
+
+    /// `RenderImpl`'s "map loaded" check. Returns true when the whole minimap
+    /// draw is to be skipped this frame (game map open and HideOnMap); the
+    /// overlay is drawn from here in that case, since RenderImpl's tail will
+    /// not run.
+    pub fn map_gate(&mut self, host: &mut impl Host) -> bool {
+        self.map_open = false;
+        if self.coords.hide_on_map || self.coords.follow_on_map {
+            self.map_open = host.map_window_open();
+        }
+        if !(self.map_open && self.coords.hide_on_map) {
+            return false;
+        }
+        if !host.map_loaded() {
+            return true; // nothing to draw at all (stock would skip too)
+        }
+        self.overlay(host);
+        true
+    }
+
+    /// Compute, format, place and draw the overlay, or hide it.
+    pub fn overlay(&mut self, host: &mut impl Host) {
+        self.pointer_mode = self.map_open && self.coords.follow_on_map;
+        if !self.coords.enabled {
+            if host.element_exists() {
+                host.el_set_visible(false);
+            }
+            return;
+        }
+        if !host.element_exists() {
+            return;
+        }
+
+        // the player's map-space position, exactly as the stock dot placement
+        // computes it (zero when there is no player entity yet)
+        self.last.map_pos = host.player_map_pos().unwrap_or((0.0, 0.0));
+
+        let text = if self.pointer_mode {
+            match map_px_from_screen(host.mouse(), &self.coords.map_rect) {
+                Some((x, y)) => {
+                    self.last.x = x;
+                    self.last.y = y;
+                    format_coords(x, y)
+                }
+                None => UNCALIBRATED_TEXT.to_string(),
+            }
+        } else {
+            self.last.x = self.last.map_pos.0 as i32; // truncate, like the client
+            self.last.y = self.last.map_pos.1 as i32;
+            format_coords(self.last.x, self.last.y)
+        };
+
+        host.el_set_visible(true);
+        host.el_set_text(&text);
+        host.el_update(); // rasterize now so the sizes below are current
+        let (w, h) = host.el_get_size();
+        let (ew, eh) = host.el_get_extents();
+        self.last.text_w = w;
+        self.last.text_h = h;
+        self.last.box_w = ew;
+        self.last.box_h = eh;
+
+        let scale = host.ui_scale();
+        let (px, py) = if self.pointer_mode {
+            pointer_position(host.mouse(), scale, ew, POINTER_GAP_PX)
+        } else {
+            let insets = Insets::from_array(if host.square_flag() {
+                SQUARE_INSETS
+            } else {
+                ROUND_INSETS
+            });
+            frame_position(
+                &host.frame(),
+                &insets,
+                scale,
+                ew,
+                eh,
+                self.coords.halign,
+                self.coords.x,
+                self.coords.valign,
+                self.coords.y,
+            )
+        };
+        self.last.px = px;
+        self.last.py = py;
+        host.el_set_location(px, py);
+
+        if host.el_can_draw() && self.hook_on {
+            host.el_update(); // vertices for the new location
+            host.el_draw();
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::layout::Frame;
+
+    /// A recording Host with a scripted game state.
+    #[derive(Debug, Default)]
+    pub struct MockHost {
+        pub square: bool,
+        pub art_ready: bool,
+        pub frame: Option<Frame>,
+        pub ui_scale: f32,
+        pub mouse: (f32, f32),
+        pub map_loaded: bool,
+        pub player_pos: Option<(f32, f32)>,
+        pub bools: std::collections::HashMap<String, bool>,
+        pub saves: u32,
+        pub printed: Vec<String>,
+        pub element: bool,
+        pub text: Option<String>,
+        pub visible: Option<bool>,
+        pub updates: u32,
+        pub size: (f32, f32),
+        pub extents: (f32, f32),
+        pub location: Option<(f32, f32)>,
+        pub can_draw: bool,
+        pub draws: u32,
+        pub styles: Vec<Style>,
+        pub map_window_open: bool,
+        pub map_window_queries: u32,
+        pub diags: Vec<Diag>,
+    }
+
+    impl MockHost {
+        pub fn typical() -> MockHost {
+            MockHost {
+                frame: Some(Frame {
+                    left: 100.0,
+                    top: 200.0,
+                    ppu: 1.0,
+                    w_units: 248.0,
+                    h_units: 248.0,
+                }),
+                ui_scale: 1.0,
+                map_loaded: true,
+                player_pos: Some((300.6, 180.2)),
+                element: true,
+                size: (50.0, 12.0),
+                extents: (58.0, 20.0),
+                can_draw: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    impl Host for MockHost {
+        fn square_flag(&self) -> bool {
+            self.square
+        }
+        fn set_square_flag(&mut self, on: bool) {
+            self.square = on;
+        }
+        fn square_art_ready(&self) -> bool {
+            self.art_ready
+        }
+        fn frame(&self) -> Frame {
+            self.frame.expect("frame")
+        }
+        fn ui_scale(&self) -> f32 {
+            self.ui_scale
+        }
+        fn mouse(&self) -> (f32, f32) {
+            self.mouse
+        }
+        fn map_loaded(&self) -> bool {
+            self.map_loaded
+        }
+        fn player_map_pos(&self) -> Option<(f32, f32)> {
+            self.player_pos
+        }
+        fn settings_get_bool(&self, key: &str) -> bool {
+            *self.bools.get(key).unwrap_or(&false)
+        }
+        fn settings_set_bool(&mut self, key: &str, value: bool) {
+            self.bools.insert(key.to_string(), value);
+        }
+        fn save_settings(&mut self) {
+            self.saves += 1;
+        }
+        fn print(&mut self, line: &str) {
+            self.printed.push(line.to_string());
+        }
+        fn element_exists(&self) -> bool {
+            self.element
+        }
+        fn el_set_text(&mut self, text: &str) {
+            self.text = Some(text.to_string());
+        }
+        fn el_set_visible(&mut self, on: bool) {
+            self.visible = Some(on);
+        }
+        fn el_update(&mut self) {
+            self.updates += 1;
+        }
+        fn el_get_size(&self) -> (f32, f32) {
+            self.size
+        }
+        fn el_get_extents(&self) -> (f32, f32) {
+            self.extents
+        }
+        fn el_set_location(&mut self, x: f32, y: f32) {
+            self.location = Some((x, y));
+        }
+        fn el_can_draw(&self) -> bool {
+            self.can_draw
+        }
+        fn el_draw(&mut self) {
+            self.draws += 1;
+        }
+        fn el_apply_style(&mut self, style: &Style) {
+            self.styles.push(style.clone());
+        }
+        fn map_window_open(&mut self) -> bool {
+            self.map_window_queries += 1;
+            self.map_window_open
+        }
+        fn diagnostic(&mut self, what: Diag, _overlay: &Overlay) {
+            self.diags.push(what);
+        }
+    }
+
+    fn enabled() -> Overlay {
+        let mut o = Overlay::default();
+        o.coords.enabled = true;
+        o
+    }
+
+    #[test]
+    fn disabled_overlay_only_hides_the_element() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.text, None);
+        assert_eq!(h.draws, 0);
+        // and with no element at all, nothing is touched
+        let mut h2 = MockHost {
+            element: false,
+            ..MockHost::typical()
+        };
+        o.render(&mut h2);
+        assert_eq!(h2.visible, None);
+    }
+
+    #[test]
+    fn enabled_overlay_formats_the_player_position_and_anchors_to_the_frame() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.text.as_deref(),
+            Some("(300, 180) I-6"),
+            "truncated, not rounded"
+        );
+        // bottom/center against the visible ring frame (19 px margins)
+        let (px, py) = h.location.unwrap();
+        assert!((py - (200.0 + 19.0 + 210.0 - 20.0)).abs() < 1e-3, "py {py}");
+        assert!(
+            (px - (100.0 + 19.0 + (210.0 - 58.0) / 2.0)).abs() < 1e-3,
+            "px {px}"
+        );
+        // rasterize, then rebuild vertices and draw on top
+        assert_eq!(h.updates, 2);
+        assert_eq!(h.draws, 1);
+        assert_eq!(o.last.box_w, 58.0);
+        assert_eq!(o.last.map_pos, (300.6, 180.2));
+    }
+
+    #[test]
+    fn hook_off_or_unresolved_leaves_drawing_to_the_engine() {
+        let mut o = enabled();
+        o.hook_on = false;
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.updates, 1);
+        assert_eq!(h.draws, 0);
+        let mut o2 = enabled();
+        let mut h2 = MockHost {
+            can_draw: false,
+            ..MockHost::typical()
+        };
+        o2.render(&mut h2);
+        assert_eq!(h2.draws, 0);
+        assert!(h2.location.is_some(), "still placed");
+    }
+
+    #[test]
+    fn uiscale_is_applied_to_the_location() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.ui_scale = 2.5;
+        h.frame = Some(Frame {
+            left: 3400.0,
+            top: 1500.0,
+            ppu: 2.5,
+            w_units: 248.0,
+            h_units: 248.0,
+        });
+        o.render(&mut h);
+        let (px, py) = h.location.unwrap();
+        // Hook.dll multiplies by 2.5: the result must land inside the quad
+        assert!(px * 2.5 >= 3400.0 && px * 2.5 <= 3400.0 + 620.0, "px {px}");
+        assert!(py * 2.5 >= 1500.0 && py * 2.5 <= 1500.0 + 620.0, "py {py}");
+    }
+
+    #[test]
+    fn square_mode_uses_the_square_insets() {
+        let mut round = enabled();
+        let mut hr = MockHost::typical();
+        round.render(&mut hr);
+        let mut square = enabled();
+        let mut hs = MockHost {
+            square: true,
+            ..MockHost::typical()
+        };
+        square.render(&mut hs);
+        if SQUARE_INSETS == ROUND_INSETS {
+            assert_eq!(hr.location, hs.location);
+        } else {
+            assert_ne!(hr.location, hs.location);
+        }
+    }
+
+    #[test]
+    fn no_player_entity_reads_as_origin() {
+        let mut o = enabled();
+        let mut h = MockHost {
+            player_pos: None,
+            ..MockHost::typical()
+        };
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(0, 0) A-1"));
+    }
+
+    #[test]
+    fn pointer_mode_needs_the_map_open_and_follow() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.mouse = (700.0, 400.0);
+        o.coords.hide_on_map = false; // keep the minimap, just follow
+        assert!(!o.map_gate(&mut h), "HideOnMap off: minimap is drawn");
+        assert!(o.map_open);
+        o.render(&mut h);
+        assert!(o.pointer_mode);
+        assert_eq!(h.text.as_deref(), Some(UNCALIBRATED_TEXT));
+        // centred 20 px under the pointer
+        let (px, py) = h.location.unwrap();
+        assert_eq!(px, (700.0 - 29.0 + 0.5f32).round());
+        assert_eq!(py, 420.0);
+
+        // calibrated: the map pixel under the pointer
+        o.coords.map_rect = crate::settings::MapRect {
+            x: 100,
+            y: 50,
+            w: 1024,
+            h: 1024,
+        };
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(300, 175) I-5"));
+
+        // follow off: back to the frame even with the map open
+        o.coords.follow_on_map = false;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(!o.pointer_mode);
+        assert_eq!(h.text.as_deref(), Some("(300, 180) I-6"));
+    }
+
+    #[test]
+    fn map_gate_hides_the_minimap_and_draws_the_overlay_itself() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        assert!(o.map_gate(&mut h), "HideOnMap: skip the minimap draw");
+        assert!(o.pointer_mode);
+        assert_eq!(
+            h.text.as_deref(),
+            Some(UNCALIBRATED_TEXT),
+            "overlay drawn from the gate"
+        );
+        assert_eq!(h.draws, 1);
+        // map closed: normal frame
+        h.map_window_open = false;
+        assert!(!o.map_gate(&mut h));
+        assert!(!o.map_open);
+    }
+
+    #[test]
+    fn map_gate_without_a_loaded_map_skips_everything() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.map_loaded = false;
+        assert!(o.map_gate(&mut h));
+        assert_eq!(h.text, None);
+    }
+
+    #[test]
+    fn map_gate_does_not_query_the_game_when_neither_setting_needs_it() {
+        let mut o = enabled();
+        o.coords.hide_on_map = false;
+        o.coords.follow_on_map = false;
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.map_window_queries, 0);
+    }
+
+    #[test]
+    fn apply_settings_reads_square_and_restyles() {
+        let mut o = Overlay::default();
+        o.coords.font_size = 16;
+        let mut h = MockHost::typical();
+        h.bools.insert("Square".into(), true);
+        o.apply_settings(&mut h);
+        assert!(h.square);
+        assert_eq!(h.styles.len(), 1);
+        assert_eq!(h.styles[0].font_size, 16.0);
+        assert_eq!(h.styles[0].font, "Consolas");
+        assert_eq!(h.styles[0].bg_border, 4.0);
+    }
+
+    #[test]
+    fn delayed_memory_dump_fires_once() {
+        let mut o = Overlay {
+            mem_delay: 3,
+            ..Overlay::default()
+        };
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        o.render(&mut h);
+        assert!(h.diags.is_empty());
+        o.render(&mut h);
+        assert_eq!(h.diags, vec![Diag::MemNow]);
+        o.render(&mut h);
+        assert_eq!(h.diags.len(), 1);
+    }
+}

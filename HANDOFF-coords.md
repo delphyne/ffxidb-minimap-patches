@@ -7,6 +7,16 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-22: ported to the Rust hybrid (branch `rust-hybrid`).** All
+overlay, square-mode, settings, command and map-gate logic moved from
+`patch/cave.asm` (3,100 lines) into `rust/` (`ffxidb_rs.dll`), with unit
+tests for every piece that needed an in-game fix before (UI-scale layout,
+the TinyXML text-vs-comment save, Shift-JIS dashes, the frame insets, the
+menu walk). The cave is now a 440-line shim. Behaviour is meant to be
+identical; **the hybrid build has not yet been run in game** — that is the
+next test (see "Code map" for where things live now, and
+docs/architecture.md for the split).
+
 **2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed and
 verified in game, as is pointer-follow (the box tracks the pointer on the
 full-screen map reading `coords: run mapcal`; `mapcal` itself is still
@@ -544,37 +554,31 @@ map menu is open, plus hiding the overlay element.
 
 ## Code map
 
-All overlay code is in `patch/cave.asm`:
+Logic lives in `rust/src/`; the shim in `patch/cave.asm` only forwards. The
+asm labels in the hook table are unchanged.
 
-| label | role | hook |
+| Rust | role | reached from (asm stub → slot) |
 |---|---|---|
-| `co_create` | create + configure the element | called from `cave_loadtex` (hook `0x10073ced`, every map load) |
-| `co_render` | per-frame hook wrapper around `co_overlay` | hooked at `RenderImpl` `0x10071667` |
-| `co_overlay` | compute (player position, or the pointer's map pixel through the calibrated rect), format, place and draw (or hide) the element; sets the pointer-mode flag `g_co_ptr` | from `co_render` and, while the minimap is hidden by the map, from `cave_mapgate` |
-| `co_mapcal` | `coords mapcal [<L-N>\|reset]`: two-sample fit of the map image's screen rect into `MapX/MapY/MapW/MapH`, then save | command path |
-| `co_style` | push font/size/colours/background to the element | from `co_create`, `cave_apply`, the set command |
-| `cave_unload` | delete the overlay element on plugin unload | hooked at `OnUnload` `0x1006a476` |
-| `co_load_hook`, `co_load_block` | read the `<Coords>` block from the settings file | jmp at section loader `0x1003b3eb` |
-| `cave_save`, `co_save_block`, `co_xml_add_text`, `co_xml_elem_kill` | write the `<Coords>` block on every full save | call at `FUN_100238d0` `0x100239e2` |
-| `co_find_key`, `co_set_idx`, `co_set_*`, `co_parse_bool/int/sint/color`, `co_ieq` | table-driven setting lookup and validation (`co_key_tab`) | shared by loader and command |
-| `co_fmt_value`, `co_show_line`, `co_print`, `co_hex8`, `co_strcpy`, `co_join` | formatting and console output | command path |
-| `co_build` | assemble the `(x, y) L-N` string | — |
-| `co_itoa` | signed int → ASCII | — |
-| `co_position` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the frame quad and the box size `g_co_ew`/`g_co_eh`; in pointer mode, centred `co_ptr_gap` px below the mouse (`this+0xbc`/`+0xc0`) | — |
-| `cave_mapgate` | per-frame map-open test (`co_map_open`); hides the minimap (`HideOnMap`) and draws the overlay at the pointer while hidden (`FollowOnMap`) | `RenderImpl` `0x10070bbc` |
-| `cave_apply` | reads `Square`, re-applies the overlay style | `ApplySettings` `0x10072479` |
-| `cave_command` | `square`/`sq` toggle; `coords`/`co` show/set | dispatcher `0x10070a54` |
-| `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
+| `exports.rs` | `ffxidb_rs_api`, the slots, the state lock, `catch_unwind` | all stubs via `rs_ensure` |
+| `overlay.rs` `Overlay::render` / `overlay` | compute (player position, or the pointer's map pixel through the calibrated rect), format, place and draw (or hide) the element | `co_render` → `RS_RENDER`; `cave_mapgate` → `RS_MAP_GATE` while the minimap is hidden |
+| `overlay.rs` `Overlay::map_gate` | per-frame map-open test; hides the minimap (`HideOnMap`) and draws the overlay at the pointer while hidden (`FollowOnMap`) | `cave_mapgate` (`RenderImpl` `0x10070bbc`) |
+| `overlay.rs` `Overlay::apply_settings` | reads `Square`, re-applies the overlay style | `cave_apply` (`ApplySettings` `0x10072479`) |
+| `command.rs` | `square`/`sq` toggle; `coords`/`co` show/set; `mapcal`, `debug`, `hook`, `mem`, `find`, `ptrs`, `dumpimg` | `cave_command` (dispatcher `0x10070a54`) |
+| `mapcal.rs` | two-sample fit of the map image's screen rect into `MapX/MapY/MapW/MapH` | `command.rs` |
+| `layout.rs` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the visible frame and the box extents; pointer mode 20 px below the mouse; UI-scale units | `overlay.rs` |
+| `grid.rs` | map px → `(x, y) L-N`; pointer → map px through the rect | `overlay.rs` |
+| `settings.rs` | the 15 settings, names, parse/format | everything |
+| `xml.rs` | read the `<Coords>` block; write it through `XmlSink` | `co_load_hook` → `RS_LOAD_ELEM` (loader `0x1003b3eb`); `cave_save` → `RS_SAVE_GLOBAL` (`FUN_100238d0` `0x100239e2`) |
+| `engine.rs` | `RealHost`: element create/style/delete, sprites, settings tree, console, FFXiMain, TinyXML | `cave_loadtex` → `RS_MAP_LOADED` (`0x10073ced`); `cave_unload` → `RS_UNLOAD` (`0x1006a476`); `tramp_mask`/`tramp_frame` → `RS_TEXTURE` |
+| `menu.rs` | FFXiMain guard + `mapframe` menu walk (`co_ffx_init`/`co_map_find`/`co_map_open` before) | `engine.rs` |
+| `hookdll.rs` | Hook.dll base recovery and update/draw routine addresses (`co_hook_resolve` before) | `engine.rs` |
+| `debug.rs` | the diagnostic dumps | `command.rs` via `Host::diagnostic` |
+| `patch/cave.asm` `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
+| `patch/cave.asm` `cave_dotclip` | round/square clip metric (live xmm; stays in asm) | `0x1006f23c` |
 
-Globals live in `cave.asm`'s data section: `g_co_on`, `g_co_label`, `g_co_size`
-/ `g_co_sizei`, `g_co_fg`, `g_co_bg`, `g_co_cx`, `g_co_cy`, `g_co_va`, `g_co_ha`,
-`g_co_hidemap`, `g_co_follow`, `g_co_mapopen`, `g_co_ptr`, `g_co_mapx` /
-`g_co_mapy` / `g_co_mapw` / `g_co_maph` (+ `co_map_vars`), `g_cal_n` / `g_cal`,
-`g_co_ew` / `g_co_eh`, `g_co_fontlist` /
-`g_co_font`, the `co_key_tab` setting table, and the text buffers `g_co_out`,
-`g_co_val`, `g_co_join`.
-
-The text-element method table and the device method table are in
-[docs/plugin-internals.md](docs/plugin-internals.md). The calling convention is:
-push args, push the element/device last, `call [vtable + idx]`, stdcall (no
-cleanup).
+State that used to be `g_co_*` globals is `Overlay` (settings, calibrator,
+`hook_on`, `map_open`, `pointer_mode`, `mem_delay`, the last frame's values)
+and `engine::Glue` (element pointer, Hook.dll routines, sprites, FFXiMain
+state, the font list). The text-element method table and the device method
+table are in [docs/plugin-internals.md](docs/plugin-internals.md) and
+restated as constants in `rust/src/offsets.rs`.

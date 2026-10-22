@@ -5,6 +5,12 @@ closed-source minimap plugin for Windower 4 (Final Fantasy XI). It adds optional
 in-game features to the plugin as a binary patch, since there is no source and
 the DLL cannot be rebuilt.
 
+The patch is a **hybrid**: a small assembly shim inside the patched
+`FFXIDB.dll` loads a companion `ffxidb_rs.dll` written in Rust and forwards
+every hook to it. All feature logic is Rust and unit-tested on the host; the
+assembly only moves registers. [docs/architecture.md](docs/architecture.md)
+draws the line.
+
 Current features (both **off by default** — a patched plugin looks stock until
 enabled):
 
@@ -42,19 +48,27 @@ everything from it.
 
 ```
 docs/
-  toolchain.md        what to install (Ghidra, NASM, JDK, Python, ILSpy)
+  architecture.md     the three layers and the rule for what goes where
+  toolchain.md        what to install (Ghidra, NASM, JDK, Python, ILSpy, Rust, zig)
   decompiling.md      regenerate the readable C from your own binaries
   patching.md         build and apply the patch
   plugin-internals.md the reverse-engineered API: functions, offsets, vtables
+rust/                 ffxidb_rs.dll: every feature, parser and layout rule
+  src/api.rs          the slot table the shim calls (checked against patch/rs_api.inc)
+  src/overlay.rs, command.rs, layout.rs, ...   host-independent logic + tests
+  src/engine.rs       the only code that dereferences game memory
+patch/
+  cave.asm            the shim (NASM): loader + hook stubs, no logic
+  rs_api.inc          slot offsets the shim uses
+  patch_ffxidb.py     the PE patcher (assembles the shim, wires the hooks)
+  test_patch_ffxidb.py unit tests for the patcher's relocation/help logic
+  make_square_art.py  generates the square frame/mask (+ insets) from the stock round frame
 tools/
   decompile.sh        drive Ghidra headless -> decompiled C + indexes
   ghidra/             Ghidra scripts + the recovered function-name maps
   analysis/           helpers: resource extractor, xref/string/vtable tools
-patch/
-  cave.asm            the injected code (NASM)
-  patch_ffxidb.py     the PE patcher (assembles the cave, wires the hooks)
-  make_square_art.py  generates the square frame/mask from the stock round frame
-HANDOFF-coords.md     spec and build notes for the coordinate overlay
+  smoke_test.sh       load the built DLL in a 32-bit Wine process
+HANDOFF-coords.md     spec and status notes for the coordinate overlay
 ```
 
 ## Quickstart
@@ -68,8 +82,9 @@ HANDOFF-coords.md     spec and build notes for the coordinate overlay
 ## Target version
 
 Everything targets FFXIDB.dll **v1.2.3.14** (md5
-`9f2b05108d6ceed113fae1f1f2755498`). The hook addresses and the function-name
-map are version-specific; a different plugin version needs them re-derived.
+`9f2b05108d6ceed113fae1f1f2755498`). The hook addresses, the RVAs in
+`rust/src/offsets.rs` and the function-name map are version-specific; a
+different plugin version needs them re-derived.
 
 ## Scope and intent
 

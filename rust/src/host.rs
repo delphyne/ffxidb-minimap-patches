@@ -1,0 +1,85 @@
+//! What the feature code needs from the game, as a trait. The target
+//! implements it over the plugin object, the Windower core and FFXiMain
+//! (`engine.rs`); tests implement it with a recording mock. Every method is
+//! one thing the old assembly did through a vtable or a raw field.
+
+use crate::layout::Frame;
+
+/// Appearance of the overlay element (pushed with `el_apply_style`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    /// Font name; the host appends the engine's fallback ("Arial").
+    pub font: String,
+    pub font_size: f32,
+    pub text_color: u32,
+    pub bg_color: u32,
+    pub bg_border: f32,
+}
+
+/// Diagnostic subcommands that need the real process (memory scans, dumps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diag {
+    /// `coords debug`: dump the overlay's internal state as hex dwords.
+    Debug,
+    /// `coords mem`: LuaCore/FFXiMain bases and the menu structure.
+    MemNow,
+    /// `coords mem #addr`: 0x100 bytes at an address.
+    MemAt(u32),
+    /// `coords find`: scan for "menu    " strings.
+    Find,
+    /// `coords ptrs #addr`: pointers into FFXiMain's image near an address.
+    Ptrs(u32),
+    /// `coords dumpimg`: write FFXiMain's live image to disk.
+    DumpImg,
+}
+
+pub trait Host {
+    // --- the FFXIDB object -------------------------------------------------
+    fn square_flag(&self) -> bool;
+    fn set_square_flag(&mut self, on: bool);
+    /// Square art is embedded and its sprites were built.
+    fn square_art_ready(&self) -> bool;
+    fn frame(&self) -> Frame;
+    fn ui_scale(&self) -> f32;
+    /// Last pointer position, screen px.
+    fn mouse(&self) -> (f32, f32);
+    fn map_loaded(&self) -> bool;
+    /// The player's map-space position (map pixels), when there is a player
+    /// entity.
+    fn player_map_pos(&self) -> Option<(f32, f32)>;
+
+    // --- settings tree and file -------------------------------------------
+    fn settings_get_bool(&self, key: &str) -> bool;
+    fn settings_set_bool(&mut self, key: &str, value: bool);
+    /// Rewrite settings/FFXIDB.xml (the shim appends `<Coords>` during it).
+    fn save_settings(&mut self);
+
+    // --- console ----------------------------------------------------------
+    fn print(&mut self, line: &str);
+
+    // --- the overlay text element -----------------------------------------
+    fn element_exists(&self) -> bool;
+    fn el_set_text(&mut self, text: &str);
+    fn el_set_visible(&mut self, on: bool);
+    /// Hook.dll's element update (rasterize / rebuild vertices if dirty);
+    /// a no-op when the routines could not be resolved.
+    fn el_update(&mut self);
+    /// Text size (UI units).
+    fn el_get_size(&self) -> (f32, f32);
+    /// Background box size (UI units).
+    fn el_get_extents(&self) -> (f32, f32);
+    /// Top-left of the box, UI units.
+    fn el_set_location(&mut self, x: f32, y: f32);
+    /// Hook.dll's draw routine was resolved.
+    fn el_can_draw(&self) -> bool;
+    /// Draw the element now, on top of what RenderImpl drew, and keep the
+    /// engine's own pass from drawing it.
+    fn el_draw(&mut self);
+    fn el_apply_style(&mut self, style: &Style);
+
+    // --- the game's full-screen map window --------------------------------
+    fn map_window_open(&mut self) -> bool;
+
+    // --- diagnostics ------------------------------------------------------
+    fn diagnostic(&mut self, what: Diag, overlay: &crate::overlay::Overlay);
+}

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Apply the square-minimap toggle to FFXIDB.dll 1.2.3.14.
+"""Patch FFXIDB.dll 1.2.3.14 to load ffxidb_rs.dll and hand its hooks to it.
 
 Pipeline:
   1. verify the input DLL
-  2. append a new RWX section holding the code cave + square PNG art
-     (assembled from cave.asm with NASM at the section's load address)
-  3. emit base relocations for every absolute address in the cave, so the
+  2. append a new RWX section holding the shim (assembled from cave.asm +
+     rs_api.inc with NASM at the section's load address)
+  3. emit base relocations for every absolute address in the shim, so the
      patch survives the DLL being loaded away from its preferred base (it
      always is: polhook and every Windower plugin prefer 0x10000000)
-  4. rewrite the call/jump sites in .text to reach the cave
+  4. rewrite the call/jump sites in .text to reach the shim
   5. verify every edit against the exact bytes it is expected to replace
 
 Nothing in the stock .rsrc, the object size, or existing code paths changes:
-the flag lives in unused object padding (this+0x383) and the square sprites live
-in the new section, so a stock FFXIDB behaves identically with the flag clear.
+the square flag lives in unused object padding (this+0x383), and every feature
+lives in ffxidb_rs.dll (built from rust/), which the shim loads from the
+plugin's own directory. Without that DLL the patched plugin behaves as stock.
 
-usage: patch_ffxidb.py <in FFXIDB.dll> <square_frame.png> <square_mask.png> <out.dll>
+usage: patch_ffxidb.py <in FFXIDB.dll> <out.dll>
 """
 import sys, os, struct, hashlib, subprocess, shutil, tempfile, re
 
@@ -67,9 +68,9 @@ def die(msg):
     sys.stderr.write('error: ' + msg + '\n'); sys.exit(1)
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 3:
         die(__doc__)
-    inp, png_frame, png_mask, outp = sys.argv[1:5]
+    inp, outp = sys.argv[1:3]
     d = bytearray(open(inp, 'rb').read())
     if hashlib.md5(d).hexdigest() != ORIG_MD5:
         die('input is not FFXIDB.dll 1.2.3.14 (md5 mismatch)')
@@ -121,9 +122,9 @@ def main():
     # address and the stock image base shifted: the dwords that follow a
     # shift are absolute references (into the cave or into the stock image)
     # and need base relocations.
-    code, syms = assemble(cave_va, base, png_frame, png_mask)
-    p_cave, _  = assemble(cave_va + CAVE_PROBE, base, png_frame, png_mask)
-    p_stock, _ = assemble(cave_va, base + STOCK_PROBE, png_frame, png_mask)
+    code, syms = assemble(cave_va, base)
+    p_cave, _  = assemble(cave_va + CAVE_PROBE, base)
+    p_stock, _ = assemble(cave_va, base + STOCK_PROBE)
     abs_offs = find_absolute_refs(code, p_cave, CAVE_PROBE, p_stock, STOCK_PROBE)
 
     # new relocation table = the stock table followed by blocks for the cave,
@@ -189,38 +190,15 @@ def help_values(syms):
         out[va] = {'len': n, 'len4': n // 4, 'ptr': syms['co_help']}[kind]
     return out
 
-def frame_insets(png):
-    """Visible extent of the frame art inside its texture, as fractions of the
-    texture size: (top, top+bottom, left, left+right).  The engine stretches the
-    whole texture over the frame quad, so the overlay anchors to quad +/- these
-    times the quad size rather than to the quad edge.  Only solid pixels
-    (alpha >= 200) count: the art has a faint 5 px glow (alpha 46) outside the
-    navy line and a white fade inside it, and the line is what reads as the
-    frame edge."""
-    sys.path.insert(0, HERE)
-    from make_square_art import load_rgba
-    w, h, px = load_rgba(png)
-    a = lambda x, y: px[(y*w+x)*4+3]
-    rows = [y for y in range(h) if any(a(x, y) >= 200 for x in range(w))]
-    cols = [x for x in range(w) if any(a(x, y) >= 200 for y in range(h))]
-    t, b = rows[0], h - 1 - rows[-1]
-    l, r = cols[0], w - 1 - cols[-1]
-    return t / h, (t + b) / h, l / w, (l + r) / w
-
-def assemble(cave_va, image_base, png_frame, png_mask):
+def assemble(cave_va, image_base):
     nasm = shutil.which('nasm') or '/opt/homebrew/bin/nasm'
     with tempfile.TemporaryDirectory() as td:
         shutil.copy(os.path.join(HERE, 'cave.asm'), os.path.join(td, 'cave.asm'))
-        shutil.copy(png_frame, os.path.join(td, 'frame.png'))
-        shutil.copy(png_mask,  os.path.join(td, 'mask.png'))
+        shutil.copy(os.path.join(HERE, 'rs_api.inc'), os.path.join(td, 'rs_api.inc'))
         wrapper = ('%%define CAVE_VA 0x%08x\n'
                    '%%define IMAGE_BASE 0x%08x\n'
-                   '%%define PNG_FRAME "frame.png"\n'
-                   '%%define PNG_MASK "mask.png"\n'
-                   '%%define SQ_INS_T %.6f\n%%define SQ_INS_TB %.6f\n'
-                   '%%define SQ_INS_L %.6f\n%%define SQ_INS_LR %.6f\n'
                    '[map all cave.map]\n'
-                   '%%include "cave.asm"\n') % ((cave_va, image_base) + frame_insets(png_frame))
+                   '%%include "cave.asm"\n') % (cave_va, image_base)
         open(os.path.join(td, 'build.asm'), 'w').write(wrapper)
         r = subprocess.run([nasm, '-f', 'bin', 'build.asm', '-o', 'cave.bin'],
                            cwd=td, capture_output=True, text=True)
@@ -233,8 +211,9 @@ def assemble(cave_va, image_base, png_frame, png_mask):
             if m:
                 syms[m.group(2)] = int(m.group(1), 16)
         for need in ('cave_apply', 'cave_command', 'cave_loadtex', 'tramp_mask',
-                     'tramp_frame', 'cave_dotclip', 'co_render', 'co_create', 'cave_unload',
-                     'co_load_hook', 'cave_save', 'cave_mapgate', 'co_help', 'co_help_end'):
+                     'tramp_frame', 'cave_dotclip', 'co_render', 'cave_unload',
+                     'co_load_hook', 'cave_save', 'cave_mapgate', 'rs_ensure',
+                     'co_help', 'co_help_end'):
             if need not in syms:
                 die('symbol %s missing from map' % need)
         return bindata, syms

@@ -12,7 +12,9 @@ binaries from a Windower 4 install; none are included here.
 |------|-------|
 | Decompile the native DLLs | Ghidra 11+ (with a working decompiler for your platform), a JDK 21 |
 | Decompile the .NET launcher | .NET SDK + `ilspycmd` |
+| Build the feature DLL (`rust/`) | Rust (stable) with target `i686-pc-windows-gnu`, `zig`, `cargo-zigbuild` |
 | Build / apply the patch | NASM, Python 3 |
+| Smoke-test the DLL under Wine | a mingw-w64 C cross compiler (`i686-w64-mingw32-gcc`), a 32-bit-capable Wine |
 | Verify a patched DLL | nothing extra (the patcher self-verifies); GNU `objdump` is handy |
 
 ## Linux / Bazzite quick path
@@ -26,8 +28,11 @@ first. Everything below installs into your home directory and `/home/linuxbrew`.
 
 ```sh
 # 1. toolchain from brew (all have Linux x86-64 bottles; no compiling)
-brew install nasm openjdk@21 dotnet
+brew install nasm openjdk@21 dotnet rustup zig mingw-w64
 dotnet tool install -g ilspycmd
+rustup default stable                       # rustup is keg-only: $(brew --prefix rustup)/bin
+rustup target add i686-pc-windows-gnu
+cargo install cargo-zigbuild                # ~/.cargo/bin
 
 # 2. Ghidra: download the release zip, check its SHA-256 against the one in the
 #    GitHub release notes, unzip under ~/.local/opt
@@ -45,13 +50,14 @@ Then put the environment in a file that your shell sources. Fedora's default
 export JAVA_HOME="/home/linuxbrew/.linuxbrew/opt/openjdk@21"
 export GHIDRA_HOME="$HOME/.local/opt/ghidra_12.1.4_PUBLIC"
 export DOTNET_ROOT="/home/linuxbrew/.linuxbrew/opt/dotnet/libexec"
-export PATH="$JAVA_HOME/bin:$PATH:$HOME/.dotnet/tools"
+export PATH="$JAVA_HOME/bin:/home/linuxbrew/.linuxbrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH:$HOME/.dotnet/tools"
 ```
 
 Open a new shell (or `source` that file) and check:
 
 ```sh
 nasm -v && java -version && dotnet --version && ilspycmd --version
+cargo --version && zig version && cargo zigbuild --version
 "$GHIDRA_HOME/support/analyzeHeadless"      # prints usage
 objdump --version                            # GNU binutils, already on the image
 ```
@@ -151,3 +157,30 @@ part of the Bazzite image). On macOS, `brew install binutils` gives `gobjdump`,
 or use the one bundled with a cross toolchain; note that the `objdump` on
 macOS's PATH is Apple's `llvm-objdump`, which takes different flags. GNU objdump
 disassembles the PE's sections directly with `objdump -d FFXIDB.dll`.
+
+## Rust: why zig links the DLL
+
+`ffxidb_rs.dll` targets `i686-pc-windows-gnu`. Rust's 32-bit GNU target
+expects a mingw-w64 built for **DWARF-2** exception unwinding; Homebrew's
+`mingw-w64` builds its i686 compiler with **SJLJ** unwinding, so linking with
+`i686-w64-mingw32-gcc` fails with `undefined reference to _Unwind_Resume`.
+Zig bundles its own mingw-w64 CRT and libunwind, and `cargo-zigbuild` drives
+it as the linker, so:
+
+```sh
+cd rust && cargo zigbuild --release --target i686-pc-windows-gnu
+```
+
+`rust/.cargo/config.toml` adds `-C target-feature=+crt-static` so the DLL does
+not import `libgcc_s_dw2-1.dll`. The result imports only `KERNEL32`, `NTDLL`
+and the `api-ms-win-crt-*` / `api-ms-win-core-synch-*` API sets (Windows 8+,
+and every Wine), the same family the stock plugin uses.
+
+`cargo test` runs on the host target and needs none of this. On a machine
+with a DWARF-2 mingw (MSYS2's `mingw-w64-i686-toolchain`, Fedora's
+`mingw32-gcc`), plain `cargo build --target i686-pc-windows-gnu` with
+`linker = "i686-w64-mingw32-gcc"` in `.cargo/config.toml` works too.
+
+The brew mingw-w64 is still useful: `tools/smoke_test.sh` compiles a small C
+program with it (SJLJ is fine for C) and runs it with the Lumoria flatpak's
+`wine` to check that the DLL loads in a real 32-bit process.
