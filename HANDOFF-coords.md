@@ -194,12 +194,12 @@ code. The hook was placed there rather than on the `push "__FFXIDB_MAP_LABEL__"`
 because that push's imm32 carries a stock base relocation; overwriting it with
 a rel32 would get "relocated" by the loader.
 
-**Slice 4 — offsets (DONE 2026-10-21, awaiting in-game check).** `X` is the
-screen-pixel position of the text's left edge, `>= 0` literal or `-1`/`auto`
-(centered on the map); it is parsed by `co_parse_pos` (own parser, since the
-stock int getter returns 0 for an absent key and 0 is a legal coordinate).
-Changes apply on the next `ApplySettings` (`//ffxidb` reload or settings
-save) and take effect on the next frame. Grid calibration is final.
+**Slice 4 — offsets (DONE 2026-10-21).** Both axes are now signed offsets
+from a frame edge; see "Vertical placement" and "Horizontal placement"
+below. Values are parsed by the cave's own parsers (the stock int getter
+returns 0 for an absent key, and 0 is a legal value). Changes apply at once
+from the command, or on the next `ApplySettings` from the file. Grid
+calibration is final.
 
 **Vertical placement (reworked 2026-10-21, awaiting in-game check).** `Y` is
 no longer a screen coordinate: it is a signed pixel offset from a frame edge
@@ -224,14 +224,27 @@ point is the top-left of the background box and GetExtents includes the
 `co_pad` border (how LuaCore's `get_extents` is used by texts.lua's hover
 test). If in-game the box sits exactly 4 px off the edge, the point is the
 text corner instead; fix in `co_position` by subtracting `co_pad` from `py`
-for top/center and adding it for bottom. The horizontal counterpart
-(`HAlign` with `left`/`right`/`center`, redefining `X` the same way) is the
-planned next change.
+for top/center and adding it for bottom. 
+**Horizontal placement (2026-10-21, awaiting in-game check).** The same
+scheme with `HAlign` (`left` / `right` / `center`, default `center`, which
+reproduces the old auto-centred placement) and a signed `X`, against the
+frame's left edge `this+0` and width `ppu*this+0xa0`, using the box width
+`g_co_ew`:
+
+| HAlign | X = 0 | X = +1 | X = -1 |
+|---|---|---|---|
+| `left` | box left column = frame left column | one px right (into the frame) | one px left |
+| `right` | box right column = frame right column | one px left (into the frame) | one px right |
+| `center` | box centred on the frame's horizontal midpoint | one px right | one px left |
+
+`co_position`: `px = left + X` (left), `left + W - ew - X` (right),
+`left + (W - ew)/2 + X` (center). The old `-1`/`auto` form and `co_parse_pos`
+are gone; an old file's `<X>-1</X>` reads as the offset `-1`.
 
 ## Config surface (restructured 2026-10-21, awaiting in-game check)
 
 Everything lives under one `<Coords>` block in `settings/FFXIDB.xml`
-(JSON view: `{Coords:{Enabled,Font,FontSize,TextColor,BackgroundColor,X,Y,VAlign}}`):
+(JSON view: `{Coords:{Enabled,Font,FontSize,TextColor,BackgroundColor,X,Y,VAlign,HAlign}}`):
 
 | key | type | default | notes |
 |---|---|---|---|
@@ -240,9 +253,10 @@ Everything lives under one `<Coords>` block in `settings/FFXIDB.xml`
 | `FontSize` | int 1..72 | `12` | |
 | `TextColor` | `#AARRGGBB` / `#RRGGBB` (`#` optional) | `#FFFFFFFF` | |
 | `BackgroundColor` | same | `#A0202020` | |
-| `X` | int ≥ 0, or `-1`/`auto` | `-1` | screen px of the text's left edge; auto = centred under the map |
+| `X` | signed int, `|X| ≤ 16383` | `0` | px offset of the background box from the `HAlign` frame edge; positive moves into the frame (right for `center`) |
 | `Y` | signed int, `|Y| ≤ 16383` | `0` | px offset of the background box from the `VAlign` frame edge; positive moves into the frame (down for `center`). See "Vertical placement" |
 | `VAlign` | `top` / `bottom` / `center` | `bottom` | which frame edge `Y` is measured from |
+| `HAlign` | `left` / `right` / `center` | `center` | which frame edge `X` is measured from |
 
 Commands (`coords` or `co`; setting names are case-insensitive, values after
 the setting are joined with spaces so `font Segoe UI` works):
@@ -272,18 +286,18 @@ file from the tree, so a nested block needs its own read and write paths
   `FUN_100238d0` itself (what `//ffxidb save` does), so a set always goes to
   the global section.
 - Output goes through the plugin's console service (`co_print`, `core+8` slot
-  `0xc`); `co_show_line` formats `  Name: value` (`X` adds ` (auto)`).
+  `0xc`); `co_show_line` formats `  Name: value`.
 - `cave_apply` no longer reads overlay keys from the tree; it only pushes the
   current globals with `co_style`.
 - Help: `co_help` in the cave is the stock text plus two lines; the patcher's
   `HELP_SITES` repoints the two fixed-length copies and rewrites their length
   constants (length kept ≡ 3 mod 4 by `times` padding).
 
-Things to check in game: `//ffxidb coords` prints 9 lines; `//ffxidb coords
+Things to check in game: `//ffxidb coords` prints 10 lines; `//ffxidb coords
 enabled on` shows the overlay and the file gains the nested block (old flat
 keys stay in the file until removed by hand — harmless); `//ffxidb coords font
-NoSuchFont` falls back; `//ffxidb coords x 100` moves the text and `x auto`
-restores it; with the default `valign bottom` / `y 0` the box's bottom edge
+NoSuchFont` falls back; `halign left` / `right` put the box flush with the
+left / right frame edge and `x 1` nudges it one px inward; with the default `valign bottom` / `y 0` the box's bottom edge
 sits exactly on the frame's bottom edge, `y 1` lifts it one pixel, `y -1`
 drops it one pixel, `valign top` puts it flush with the top edge and
 `valign center` centres it (if any of these are off by exactly 4 px see the
@@ -302,17 +316,17 @@ All overlay code is in `patch/cave.asm`:
 | `cave_unload` | delete the overlay element on plugin unload | hooked at `OnUnload` `0x1006a476` |
 | `co_load_hook`, `co_load_block` | read the `<Coords>` block from the settings file | jmp at section loader `0x1003b3eb` |
 | `cave_save`, `co_save_block`, `co_xml_add_text`, `co_xml_elem_kill` | write the `<Coords>` block on every full save | call at `FUN_100238d0` `0x100239e2` |
-| `co_find_key`, `co_set_idx`, `co_set_*`, `co_parse_bool/pos/int/sint/color`, `co_ieq` | table-driven setting lookup and validation (`co_key_tab`) | shared by loader and command |
+| `co_find_key`, `co_set_idx`, `co_set_*`, `co_parse_bool/int/sint/color`, `co_ieq` | table-driven setting lookup and validation (`co_key_tab`) | shared by loader and command |
 | `co_fmt_value`, `co_show_line`, `co_print`, `co_hex8`, `co_strcpy`, `co_join` | formatting and console output | command path |
 | `co_build` | assemble the `(x, y) L-N` string | — |
 | `co_itoa` | signed int → ASCII | — |
-| `co_position` | y from `VAlign`/`Y` against the frame quad and the box height `g_co_eh`; x from the `X` literal or centred on the map via `g_co_w` | — |
+| `co_position` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the frame quad and the box size `g_co_ew`/`g_co_eh` | — |
 | `cave_apply` | reads `Square`, re-applies the overlay style | `ApplySettings` `0x10072479` |
 | `cave_command` | `square`/`sq` toggle; `coords`/`co` show/set | dispatcher `0x10070a54` |
 | `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
 
 Globals live in `cave.asm`'s data section: `g_co_on`, `g_co_label`, `g_co_size`
-/ `g_co_sizei`, `g_co_fg`, `g_co_bg`, `g_co_cx`, `g_co_cy`, `g_co_va`,
+/ `g_co_sizei`, `g_co_fg`, `g_co_bg`, `g_co_cx`, `g_co_cy`, `g_co_va`, `g_co_ha`,
 `g_co_ew` / `g_co_eh`, `g_co_fontlist` /
 `g_co_font`, the `co_key_tab` setting table, and the text buffers `g_co_out`,
 `g_co_val`, `g_co_join`.

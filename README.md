@@ -11,7 +11,7 @@ enabled):
 - **Square minimap mode** — `//ffxidb square`. Complete.
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
-  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`), `//ffxidb coords
+  `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`), `//ffxidb coords
   <setting> <value>` sets one; they persist as a `<Coords>` block in
   `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
 

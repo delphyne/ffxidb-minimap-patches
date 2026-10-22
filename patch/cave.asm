@@ -82,10 +82,13 @@ org CAVE_VA
 %define EL_DRAWVIS     0xe2       ; byte: visibility as seen by the draw pass (copied from +0x30 by update)
 
 ; ---- coordinate overlay settings ----
-%define CO_NKEYS    8                    ; entries in co_key_tab (show-all / save loops)
+%define CO_NKEYS    9                    ; entries in co_key_tab (show-all / save loops)
 %define CO_VA_BOTTOM 0                   ; VAlign values (g_co_va; index into co_va_names)
 %define CO_VA_TOP    1
 %define CO_VA_CENTER 2
+%define CO_HA_CENTER 0                   ; HAlign values (g_co_ha; index into co_ha_names)
+%define CO_HA_LEFT   1
+%define CO_HA_RIGHT  2
 
 ; ---- return addresses (continue original code) ----
 %define R_dotclip   STOCK(0x06f268)      ; after the distance/radius compare setup
@@ -663,7 +666,7 @@ co_parse_int:
 
 ; =====================================================================
 ;  Coords settings block: <Coords><Enabled/><Font/><FontSize/><TextColor/>
-;  <BackgroundColor/><X/><Y/><VAlign/></Coords> nested under <global> (or a character
+;  <BackgroundColor/><X/><Y/><VAlign/><HAlign/></Coords> nested under <global> (or a character
 ;  section).  The stock settings tree is flat and its loader skips elements
 ;  without a text child, so the block is read by co_load_hook (hooked into
 ;  WindowerPlugin::LoadSettingsFile's section loader) straight into the
@@ -994,11 +997,44 @@ co_set_bgcolor:
     mov     eax, 2
     ret
 
-co_set_x:
-    call    co_parse_pos
+co_set_x:                             ; signed px offset from the HAlign edge (see co_position)
+    call    co_parse_sint
     cmp     byte [g_co_ok], 0
     je      .bad
     mov     [g_co_cx], eax
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, 2
+    ret
+
+co_set_halign:                        ; left / right / center
+    cmp     ecx, 4
+    jne     .n1
+    mov     edi, s_left
+    call    co_ieq
+    test    al, al
+    jz      .bad
+    mov     dword [g_co_ha], CO_HA_LEFT
+    jmp     .ok
+.n1:
+    cmp     ecx, 5
+    jne     .n2
+    mov     edi, s_right
+    call    co_ieq
+    test    al, al
+    jz      .bad
+    mov     dword [g_co_ha], CO_HA_RIGHT
+    jmp     .ok
+.n2:
+    cmp     ecx, 6
+    jne     .bad
+    mov     edi, s_center
+    call    co_ieq
+    test    al, al
+    jz      .bad
+    mov     dword [g_co_ha], CO_HA_CENTER
+.ok:
     xor     eax, eax
     ret
 .bad:
@@ -1098,32 +1134,6 @@ co_parse_sint:                        ; esi=ptr, ecx=len -> eax = signed int (|v
     mov     byte [g_co_ok], 0
     ret
 
-co_parse_pos:                         ; esi=ptr, ecx=len -> eax (-1 = auto); g_co_ok
-    mov     byte [g_co_ok], 1
-    cmp     ecx, 4
-    jne     .n1
-    mov     edi, s_auto
-    call    co_ieq
-    test    al, al
-    jz      .num
-    jmp     .auto
-.n1:
-    cmp     ecx, 2
-    jne     .num
-    cmp     word [esi], '-1'
-    jne     .num
-.auto:
-    mov     eax, -1
-    ret
-.num:
-    mov     eax, esi
-    call    co_parse_int
-    test    eax, eax
-    jns     .ok
-    mov     byte [g_co_ok], 0
-.ok:
-    ret
-
 ; co_fmt_value -- eax=index -> g_co_val holds the setting as text (what the
 ; command shows and what is written to the file).
 co_fmt_value:
@@ -1144,6 +1154,12 @@ co_fmt_value:
     je      .x
     cmp     eax, 6
     je      .y
+    cmp     eax, 7
+    je      .va
+    mov     esi, [g_co_ha]               ; 8 = HAlign
+    mov     esi, [co_ha_names+esi*4]
+    jmp     .cp
+.va:
     mov     esi, [g_co_va]               ; 7 = VAlign
     mov     esi, [co_va_names+esi*4]
     jmp     .cp
@@ -1384,7 +1400,7 @@ co_print:
     pop     ecx
     ret
 
-; co_show_line -- eax=index: prints "  Name: value" (X adds " (auto)" for -1)
+; co_show_line -- eax=index: prints "  Name: value"
 co_show_line:
     push    ebx
     push    esi
@@ -1402,13 +1418,6 @@ co_show_line:
     call    co_fmt_value
     mov     esi, g_co_val
     call    co_strcpy
-    cmp     ebx, 5
-    jne     .p
-    cmp     dword [g_co_cx], -1
-    jne     .p
-    mov     esi, s_auto_sfx
-    call    co_strcpy
-.p:
     mov     eax, g_co_out
     call    co_print
     pop     edi
@@ -1568,7 +1577,10 @@ co_build:
 ; top-left of the background box, whose size is text + the four borders, and
 ; GetExtents returns exactly that box; the box quad uses the same -0.5
 ; pixel-centre convention as the frame quad.
-; Horizontal: the X literal when >= 0, otherwise centered on the map.
+; Horizontal: the same against the frame's left/right edges with HAlign/X:
+;   left    box left   = frame left  + X   (X > 0 moves it right, into the frame)
+;   right   box right  = frame right - X   (X > 0 moves it left, into the frame)
+;   center  box centre = frame centre + X  (X > 0 moves it right)
 co_position:
     movss   xmm1, [esi+8]                ; pixels-per-unit
     mulss   xmm1, [esi+0xa4]             ; * frame height (units) = H px
@@ -1593,16 +1605,27 @@ co_position:
     addss   xmm0, xmm3                   ; py = top + Y
 .y_done:
     movss   [g_co_py], xmm0
-    mov     eax, [g_co_cx]
-    test    eax, eax
-    js      .auto_x
-    cvtsi2ss xmm2, eax
+    movss   xmm1, [esi+8]                ; pixels-per-unit
+    mulss   xmm1, [esi+0xa0]             ; * frame width (units) = W px
+    movss   xmm2, [esi]                  ; frame left (screen X)
+    cvtsi2ss xmm3, dword [g_co_cx]       ; X offset (signed)
+    mov     eax, [g_co_ha]
+    cmp     eax, CO_HA_LEFT
+    je      .left
+    cmp     eax, CO_HA_RIGHT
+    je      .right
+    subss   xmm1, [g_co_ew]              ; center: px = left + (W - ew) * 0.5 + X
+    mulss   xmm1, [co_half]
+    addss   xmm2, xmm1
+    addss   xmm2, xmm3
     jmp     .x_done
-.auto_x:
-    movss   xmm1, [g_co_w]               ; measured text width (GetSize)
-    mulss   xmm1, [co_half]              ; half the text width
-    movss   xmm2, [esi+0x1c]             ; center X
-    subss   xmm2, xmm1
+.right:
+    addss   xmm2, xmm1                   ; px = left + W - ew - X
+    subss   xmm2, [g_co_ew]
+    subss   xmm2, xmm3
+    jmp     .x_done
+.left:
+    addss   xmm2, xmm3                   ; px = left + X
 .x_done:
     movss   [g_co_px], xmm2
     ret
@@ -1788,6 +1811,7 @@ g_co_h:       dd 0                        ; text height (GetSize)
 g_co_ew:      dd 0                        ; background box width  (GetExtents)
 g_co_eh:      dd 0                        ; background box height (GetExtents)
 g_co_va:      dd CO_VA_BOTTOM             ; VAlign: 0 bottom / 1 top / 2 center
+g_co_ha:      dd CO_HA_CENTER             ; HAlign: 0 center / 1 left / 2 right
 g_co_hk_update: dd 0                      ; Hook.dll text element update routine (absolute, run-time)
 g_co_hk_draw:   dd 0                      ; Hook.dll text element draw routine (absolute, run-time)
 g_co_hook_on:   db 1                      ; "coords hook on|off": draw on top ourselves (1) or let the engine (0)
@@ -1797,7 +1821,7 @@ co_pad:       dd 0x40800000              ; 4.0 px background border around the t
 g_co_fg:      dd 0xffffffff              ; text colour ARGB (TextColor)
 g_co_bg:      dd 0xa0202020              ; background colour ARGB (BackgroundColor)
 g_co_tmp:     dd 0
-g_co_cx:      dd -1                       ; X (screen px) or -1 = auto
+g_co_cx:      dd 0                        ; X: signed px offset from the HAlign edge (see co_position)
 g_co_cy:      dd 0                        ; Y: signed px offset from the VAlign edge (see co_position)
 g_co_sizei:   dd 12                       ; FontSize as an int (for show/save)
 g_co_ok:      db 0                        ; last parse succeeded
@@ -1814,8 +1838,10 @@ co_key_tab:   dd kd_enabled, 7, co_set_enabled
               dd kd_x, 1, co_set_x
               dd kd_y, 1, co_set_y
               dd kd_valign, 6, co_set_valign
+              dd kd_halign, 6, co_set_halign
               dd 0, 0, 0
 co_va_names:  dd s_bottom, s_top, s_center   ; indexed by g_co_va
+co_ha_names:  dd s_center, s_left, s_right   ; indexed by g_co_ha
 kd_coords:    db "Coords", 0
 kd_enabled:   db "Enabled", 0
 kd_font:      db "Font", 0
@@ -1825,14 +1851,16 @@ kd_bgcolor:   db "BackgroundColor", 0
 kd_x:         db "X", 0
 kd_y:         db "Y", 0
 kd_valign:    db "VAlign", 0
+kd_halign:    db "HAlign", 0
 s_top:        db "top", 0
 s_bottom:     db "bottom", 0
 s_center:     db "center", 0
+s_left:       db "left", 0
+s_right:      db "right", 0
 s_true:       db "true", 0
 s_false:      db "false", 0
 s_on:         db "on", 0
 s_off:        db "off", 0
-s_auto:       db "auto", 0
 s_debug:      db "debug", 0
 s_hook:       db "hook", 0
 s_dbg_el:     db "co dbg: el vt upd drw hook: ", 0
@@ -1842,10 +1870,9 @@ s_dbg_fr:     db "co dbg: fx fy ppu fw fh dev va cy on: ", 0
 msg_hook_on:  db "FFXIDB: coords drawn by the cave (hook on).", 0
 msg_hook_off: db "FFXIDB: coords drawn by the engine (hook off).", 0
 s_colon:      db ": ", 0
-s_auto_sfx:   db " (auto)", 0
 g_co_empty:   db 0
 msg_hdr:      db "FFXIDB coords:", 0
-msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign.", 0
+msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign.", 0
 msg_bad:      db "FFXIDB: invalid value for that coords setting.", 0
 g_co_out:     times 256 db 0             ; chat line being built
 g_co_val:     times 80 db 0              ; one setting as text
@@ -1876,7 +1903,7 @@ co_help:
     db "    \cs(255,255,255)drn|delete-range <radius>\cr - Deletes a previously defined range.", 10
     db "    \cs(255,255,255)tl|target-line\cr - Toggles target line visibility on the minimap.", 10
     db "    \cs(255,255,255)sq|square\cr - Toggles the square minimap frame.", 10
-    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign."
+    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0
