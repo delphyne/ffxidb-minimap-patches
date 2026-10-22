@@ -7,8 +7,10 @@ validated by running it in-game.
 
 ## Where we are
 
-**2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed,
-awaiting in-game check.** With the dev profile switched to `uiscale 2.5`
+**2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed and
+verified in game, as is pointer-follow (the box tracks the pointer on the
+full-screen map reading `coords: run mapcal`; `mapcal` itself is still
+untried).** With the dev profile switched to `uiscale 2.5`
 (+ `supersampling 2`), the box vanished although `coords debug` showed a
 healthy, visible element placed at the frame: a `coords mem` dump of the
 element's vertex quads showed them at 2.5× the location (x 8703, off a
@@ -23,7 +25,8 @@ with the current build.
 
 **Resume at "NEXT: pointer coordinates on the full-screen map (pan/zoom)"
 below (2026-10-21).** Everything through the pointer-follow plumbing and
-the `mapcal` stopgap is built and installed but untested in game; the open
+the `mapcal` stopgap is built and installed; pointer-follow is verified in
+game (box tracks the pointer), `mapcal` is untried; the open
 problem is reading the map's live pan/zoom view from FFXiMain. The notes
 that follow are the running history, oldest first.
 
@@ -73,8 +76,8 @@ appearance/offset settings (`Font`, `FontSize`, `TextColor`, `BackgroundColor`,
 then restructured into a nested `<Coords>` block with a full command surface
 (see **Config surface** below).
 
-**2026-10-21 (pointer coordinates on the full-screen map, awaiting in-game
-check):** new `FollowOnMap` setting (default on): while the game's
+**2026-10-21 (pointer coordinates on the full-screen map; pointer-follow
+verified in game, `mapcal` untried):** new `FollowOnMap` setting (default on): while the game's
 full-screen map is open, the overlay is drawn just below the mouse pointer
 and shows the map pixel and grid cell *under the pointer* (`(x, y) L-N`,
 same font/size/colours/background as under the minimap). The pointer comes
@@ -171,7 +174,7 @@ are read as defaults and rewritten correctly on the next save.
 mouse pointer and shows the map pixel and grid cell *under the pointer*
 (`(x, y) L-N`), same style as under the minimap.
 
-**What is built (2026-10-21, untested in game).** `FollowOnMap` (default
+**What is built (2026-10-21; pointer-follow verified in game, `mapcal` untried).** `FollowOnMap` (default
 on) switches the overlay to pointer mode while the map is open; the box
 sits 20 px under the hotspot; the text is the map pixel under the pointer
 computed through a *static* screen rect of the 512 px image
