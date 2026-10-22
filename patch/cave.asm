@@ -45,13 +45,16 @@ org CAVE_VA
 %define FUN_map_coords    STOCK(0x022620)   ; thiscall(ecx=core+0x10, float out[2], entity) ret 8
 %define FUN_save_all      STOCK(0x0238d0)   ; thiscall(ecx=settings tree): rewrite settings/FFXIDB.xml from the tree
 %define FUN_xml_elem_ctor STOCK(0x075e70)   ; thiscall(ecx=temp, const char* name) TiXmlElement stack temp -> eax=temp
-%define FUN_xml_text_ctor STOCK(0x013990)   ; thiscall(ecx=temp, const char* text) TiXmlText stack temp -> eax=temp
+%define FUN_xml_comment_ctor STOCK(0x013990) ; thiscall(ecx=temp, const char* text) TiXmlCOMMENT stack temp -> eax=temp
+                                            ; (there is no TiXmlText ctor in the image: the stock save builds the
+                                            ; text temp inline; co_xml_add_text re-types the comment temp instead)
 %define FUN_xml_insert    STOCK(0x076110)   ; thiscall(ecx=parent, const TiXmlNode* temp) InsertEndChild (clones) -> eax=node
 %define FUN_xml_elem_dtor STOCK(0x075910)   ; thiscall(ecx=temp)       ~TiXmlElement body
 %define FUN_xml_attr_dtor STOCK(0x03aa70)   ; thiscall(ecx=temp+0x40)  ~TiXmlAttributeSet
 %define FUN_xml_node_dtor STOCK(0x0761e0)   ; thiscall(ecx=temp)       ~TiXmlNode
 %define VT_XML_ELEM       STOCK(0x0b7294)   ; TiXmlElement vftable (stored before destroying a temp, as the stock does)
-%define VT_XML_TEXT       STOCK(0x0b018c)   ; TiXmlText vftable
+%define VT_XML_TEXT       STOCK(0x0b001c)   ; TiXmlText vftable (0x0b018c is TiXmlComment's)
+%define XML_TYPE_TEXT     4                 ; TiXmlNode::NodeType at +0x14 (1 element, 2 comment, 4 text)
 %define STR_CONSOLAS      STOCK(0x0ad074)   ; "Consolas" (stock .rdata, first entry of the engine font list)
 %define STR_ARIAL         STOCK(0x0ad080)   ; "Arial"    (its fallback)
 
@@ -63,6 +66,26 @@ org CAVE_VA
 %define FLD_FLAG   0x383
 %define FLD_CORE   0x230          ; core/render context pointer
 %define SETTINGS_OFF 0xb8         ; settings tree inside the core context
+
+; ---- Hook.dll text element internals (docs/plugin-internals.md, "Hook.dll text
+; elements").  Hook.dll is relocated like everything else, so its base is
+; recovered at run time from the element's vtable pointer; the RVAs below are
+; for the Hook.dll that ships with this Windower (md5 ff0f1df1...).  The
+; engine draws every text element BEFORE the plugins' OnRender, so a box over
+; the map would be painted over by RenderImpl; co_render therefore runs the
+; element's own update + draw routines itself at the tail of RenderImpl and
+; clears the flag the engine's draw pass checks, so the engine never draws it.
+%define HK_VTBL_TEXT   0x1861c4   ; text element vtable (SetText, SetVisible, ...)
+%define HK_SETLOC_RVA  0x077fd0   ; vtbl+0x28 SetLocation -- version guard
+%define HK_TEXT_UPDATE 0x0789b0   ; thiscall(ecx=el): if dirty, re-rasterize / rebuild vertices
+%define HK_TEXT_DRAW   0x0796e0   ; thiscall(ecx=el): draw background + text (needs +0xe2 && +0x1c)
+%define EL_DRAWVIS     0xe2       ; byte: visibility as seen by the draw pass (copied from +0x30 by update)
+
+; ---- coordinate overlay settings ----
+%define CO_NKEYS    8                    ; entries in co_key_tab (show-all / save loops)
+%define CO_VA_BOTTOM 0                   ; VAlign values (g_co_va; index into co_va_names)
+%define CO_VA_TOP    1
+%define CO_VA_CENTER 2
 
 ; ---- return addresses (continue original code) ----
 %define R_dotclip   STOCK(0x06f268)      ; after the distance/radius compare setup
@@ -196,12 +219,58 @@ cave_command:
     mov     eax, [g_co_i]
     call    co_show_line
     inc     dword [g_co_i]
-    cmp     dword [g_co_i], 7
+    cmp     dword [g_co_i], CO_NKEYS
     jb      .co_sa
     jmp     R_cmd_done
 .co_unknown:
+    ; not a setting: "debug" dumps the overlay state, "hook [on|off]" toggles
+    ; the on-top draw (off = let the engine draw it, under the map)
+    mov     edi, [ebp-0x34]
+    mov     edi, [edi]
+    add     edi, 0x18
+    call    tok_ptr                   ; eax=ptr, edx=len
+    mov     esi, eax
+    cmp     edx, 5
+    jne     .co_nk1
+    mov     edi, s_debug
+    mov     ecx, 5
+    call    co_ieq
+    test    al, al
+    jnz     .co_debug
+.co_nk1:
+    cmp     edx, 4
+    jne     .co_nk2
+    mov     edi, s_hook
+    mov     ecx, 4
+    call    co_ieq
+    test    al, al
+    jnz     .co_hook
+.co_nk2:
     mov     eax, msg_unknown
     call    co_print
+    jmp     R_cmd_done
+.co_hook:
+    cmp     dword [ebp-0x30], 2
+    jbe     .co_hook_tog
+    call    co_join                   ; -> g_co_join, ecx=len
+    mov     esi, g_co_join
+    call    co_parse_bool             ; eax = 1 / 0 / -1
+    test    eax, eax
+    js      .co_bad
+    mov     [g_co_hook_on], al
+    jmp     .co_hook_show
+.co_hook_tog:
+    xor     byte [g_co_hook_on], 1
+.co_hook_show:
+    mov     eax, msg_hook_on
+    cmp     byte [g_co_hook_on], 0
+    jne     .co_hook_pr
+    mov     eax, msg_hook_off
+.co_hook_pr:
+    call    co_print
+    jmp     R_cmd_done
+.co_debug:
+    call    co_debug
     jmp     R_cmd_done
 .co_bad:
     mov     eax, msg_bad
@@ -412,11 +481,36 @@ co_create:
     mov     ecx, [eax]
     call    [ecx]                        ; GetOrCreate("__FFXIDB_COORDS__") -> element
     mov     [g_co_label], eax
+    call    co_hook_resolve              ; g_co_hk_update / g_co_hk_draw (0 if Hook.dll differs)
+    mov     eax, [g_co_label]
     push    400
     push    eax
     mov     edx, [eax]
     call    [edx+0x14]                   ; SetWeight (normal)
     call    co_style                     ; font, size, colours, background
+    ret
+
+; co_hook_resolve -- eax = element.  Hook.dll's base = vtable - HK_VTBL_TEXT;
+; accepted only when the SetLocation slot lands where this Hook.dll has it.
+; On a mismatch both pointers stay 0 and co_render leaves the drawing to the
+; engine (the overlay then shows only outside the map).
+co_hook_resolve:
+    mov     dword [g_co_hk_update], 0
+    mov     dword [g_co_hk_draw], 0
+    test    eax, eax
+    jz      .r
+    mov     edx, [eax]                   ; vtable
+    mov     ecx, edx
+    sub     ecx, HK_VTBL_TEXT            ; candidate Hook.dll base
+    mov     eax, [edx+0x28]              ; SetLocation
+    sub     eax, ecx
+    cmp     eax, HK_SETLOC_RVA
+    jne     .r
+    lea     eax, [ecx+HK_TEXT_UPDATE]
+    mov     [g_co_hk_update], eax
+    lea     eax, [ecx+HK_TEXT_DRAW]
+    mov     [g_co_hk_draw], eax
+.r:
     ret
 
 ; co_style -- push the current appearance (g_co_fontlist, g_co_size, g_co_fg,
@@ -569,7 +663,7 @@ co_parse_int:
 
 ; =====================================================================
 ;  Coords settings block: <Coords><Enabled/><Font/><FontSize/><TextColor/>
-;  <BackgroundColor/><X/><Y/></Coords> nested under <global> (or a character
+;  <BackgroundColor/><X/><Y/><VAlign/></Coords> nested under <global> (or a character
 ;  section).  The stock settings tree is flat and its loader skips elements
 ;  without a text child, so the block is read by co_load_hook (hooked into
 ;  WindowerPlugin::LoadSettingsFile's section loader) straight into the
@@ -911,8 +1005,8 @@ co_set_x:
     mov     eax, 2
     ret
 
-co_set_y:
-    call    co_parse_pos
+co_set_y:                             ; signed px offset from the VAlign edge (see co_position)
+    call    co_parse_sint
     cmp     byte [g_co_ok], 0
     je      .bad
     mov     [g_co_cy], eax
@@ -920,6 +1014,88 @@ co_set_y:
     ret
 .bad:
     mov     eax, 2
+    ret
+
+co_set_valign:                        ; top / bottom / center
+    cmp     ecx, 3
+    jne     .n1
+    mov     edi, s_top
+    call    co_ieq
+    test    al, al
+    jz      .bad
+    mov     dword [g_co_va], CO_VA_TOP
+    jmp     .ok
+.n1:
+    cmp     ecx, 6
+    jne     .bad
+    mov     edi, s_bottom
+    call    co_ieq
+    test    al, al
+    jz      .n2
+    mov     dword [g_co_va], CO_VA_BOTTOM
+    jmp     .ok
+.n2:
+    mov     edi, s_center
+    call    co_ieq
+    test    al, al
+    jz      .bad
+    mov     dword [g_co_va], CO_VA_CENTER
+.ok:
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, 2
+    ret
+
+; The sign may be an ASCII '-', or one of the Shift-JIS dashes the game's
+; chat input can substitute for it (0x81 0x5B..0x5D, 0x81 0x7C); spaces
+; between the sign and the digits are skipped so a split "- 1" also works.
+co_parse_sint:                        ; esi=ptr, ecx=len -> eax = signed int (|v| <= 16383); g_co_ok
+    mov     byte [g_co_ok], 1
+    xor     edx, edx
+    test    ecx, ecx
+    jz      .bad
+    cmp     byte [esi], '-'
+    je      .neg1
+    cmp     ecx, 2
+    jb      .num
+    cmp     byte [esi], 0x81
+    jne     .num
+    mov     al, [esi+1]
+    cmp     al, 0x7c
+    je      .neg2
+    sub     al, 0x5b
+    cmp     al, 2
+    ja      .num
+.neg2:
+    inc     esi                       ; second byte of the double-byte dash
+    dec     ecx
+.neg1:
+    inc     esi
+    dec     ecx
+    inc     edx                       ; remember the sign
+.skip:
+    test    ecx, ecx
+    jz      .bad
+    cmp     byte [esi], ' '
+    jne     .num
+    inc     esi
+    dec     ecx
+    jmp     .skip
+.num:
+    push    edx
+    mov     eax, esi
+    call    co_parse_int              ; -1 = empty / no digit / too big
+    pop     edx
+    test    eax, eax
+    js      .bad
+    test    edx, edx
+    jz      .ok
+    neg     eax
+.ok:
+    ret
+.bad:
+    mov     byte [g_co_ok], 0
     ret
 
 co_parse_pos:                         ; esi=ptr, ecx=len -> eax (-1 = auto); g_co_ok
@@ -966,6 +1142,12 @@ co_fmt_value:
     je      .bg
     cmp     eax, 5
     je      .x
+    cmp     eax, 6
+    je      .y
+    mov     esi, [g_co_va]               ; 7 = VAlign
+    mov     esi, [co_va_names+esi*4]
+    jmp     .cp
+.y:
     mov     eax, [g_co_cy]
     jmp     .int
 .x:
@@ -999,6 +1181,108 @@ co_fmt_value:
     pop     edi
     pop     esi
     pop     ebx
+    ret
+
+; co_debug -- prints the overlay's internal state (all values as #hex dwords;
+; floats are raw IEEE bits).  g_co_this must be set.
+co_debug:
+    mov     edi, g_co_out
+    mov     esi, s_dbg_el
+    call    co_strcpy
+    mov     eax, [g_co_label]
+    call    co_dbg_dw
+    mov     eax, [g_co_label]
+    test    eax, eax
+    jz      .l1
+    mov     eax, [eax]
+.l1:
+    call    co_dbg_dw                 ; vtable
+    mov     eax, [g_co_hk_update]
+    call    co_dbg_dw
+    mov     eax, [g_co_hk_draw]
+    call    co_dbg_dw
+    movzx   eax, byte [g_co_hook_on]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    mov     esi, [g_co_label]
+    test    esi, esi
+    jz      .frame
+    mov     edi, g_co_out
+    push    esi
+    mov     esi, s_dbg_fl
+    call    co_strcpy
+    pop     esi
+    movzx   eax, byte [esi+0x1c]      ; alive
+    call    co_dbg_dw
+    movzx   eax, byte [esi+0x30]      ; visible (requested)
+    call    co_dbg_dw
+    mov     eax, [esi+0xe0]           ; e0 e1 e2 e3 as one dword
+    call    co_dbg_dw
+    mov     eax, [esi+0xe4]           ; text width
+    call    co_dbg_dw
+    mov     eax, [esi+0xe8]           ; text height
+    call    co_dbg_dw
+    mov     eax, [esi+0x50]           ; location x
+    call    co_dbg_dw
+    mov     eax, [esi+0x54]           ; location y
+    call    co_dbg_dw
+    mov     eax, [esi+0x20]           ; device
+    call    co_dbg_dw
+    mov     eax, [esi+0x24]           ; text texture
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+.frame:
+    mov     edi, g_co_out
+    mov     esi, s_dbg_pl
+    call    co_strcpy
+    mov     eax, [g_co_px]
+    call    co_dbg_dw
+    mov     eax, [g_co_py]
+    call    co_dbg_dw
+    mov     eax, [g_co_w]
+    call    co_dbg_dw
+    mov     eax, [g_co_h]
+    call    co_dbg_dw
+    mov     eax, [g_co_ew]
+    call    co_dbg_dw
+    mov     eax, [g_co_eh]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    mov     edi, g_co_out
+    mov     esi, s_dbg_fr
+    call    co_strcpy
+    mov     esi, [g_co_this]
+    mov     eax, [esi]                ; frame left
+    call    co_dbg_dw
+    mov     eax, [esi+4]              ; frame top
+    call    co_dbg_dw
+    mov     eax, [esi+8]              ; ppu
+    call    co_dbg_dw
+    mov     eax, [esi+0xa0]           ; frame width (units)
+    call    co_dbg_dw
+    mov     eax, [esi+0xa4]           ; frame height (units)
+    call    co_dbg_dw
+    mov     eax, [esi+0xd8]           ; FFXIDB's device
+    call    co_dbg_dw
+    mov     eax, [g_co_va]
+    call    co_dbg_dw
+    mov     eax, [g_co_cy]
+    call    co_dbg_dw
+    movzx   eax, byte [g_co_on]
+    call    co_dbg_dw
+    mov     eax, g_co_out
+    call    co_print
+    ret
+
+; co_dbg_dw -- eax=value, edi=dst: appends "#XXXXXXXX "
+co_dbg_dw:
+    call    co_hex8
+    mov     byte [edi], ' '
+    inc     edi
+    mov     byte [edi], 0
     ret
 
 ; co_strcpy -- esi=src, edi=dst: copies through the NUL, leaves edi ON the NUL
@@ -1100,7 +1384,7 @@ co_print:
     pop     ecx
     ret
 
-; co_show_line -- eax=index: prints "  Name: value" (X/Y add " (auto)" for -1)
+; co_show_line -- eax=index: prints "  Name: value" (X adds " (auto)" for -1)
 co_show_line:
     push    ebx
     push    esi
@@ -1119,12 +1403,8 @@ co_show_line:
     mov     esi, g_co_val
     call    co_strcpy
     cmp     ebx, 5
-    jb      .p
-    mov     eax, [g_co_cx]
-    je      .c
-    mov     eax, [g_co_cy]
-.c:
-    cmp     eax, -1
+    jne     .p
+    cmp     dword [g_co_cx], -1
     jne     .p
     mov     esi, s_auto_sfx
     call    co_strcpy
@@ -1150,9 +1430,9 @@ cave_save:
 ; co_save_block -- edi = parent element.  Uses the stock TinyXML the same way
 ; FUN_100238d0 writes "global": build a stack temp, InsertEndChild (clones
 ; it), destroy the temp.  [ebx] = TiXmlElement temp (0x8c bytes),
-; [ebx+0x90] = TiXmlText temp (0x40 bytes).
+; [ebx+0x90] = TiXmlText temp (0x44 bytes: node 0x40 + cdata flag).
 co_save_block:
-    sub     esp, 0xd0
+    sub     esp, 0xe0
     mov     ebx, esp
     push    kd_coords
     mov     ecx, ebx
@@ -1174,9 +1454,9 @@ co_save_block:
     mov     eax, [co_key_tab+ecx*4]   ; canonical name
     call    co_xml_add_text
     inc     dword [g_co_i]
-    cmp     dword [g_co_i], 7
+    cmp     dword [g_co_i], CO_NKEYS
     jb      .k
-    add     esp, 0xd0
+    add     esp, 0xe0
     ret
 
 ; co_xml_add_text -- esi=parent element, eax=name; appends <name>g_co_val</name>
@@ -1195,7 +1475,10 @@ co_xml_add_text:
     pop     edi
     push    g_co_val
     lea     ecx, [ebx+0x90]
-    call    FUN_xml_text_ctor
+    call    FUN_xml_comment_ctor         ; same layout as TiXmlText; re-type it before cloning:
+    mov     dword [ebx+0x90], VT_XML_TEXT      ; vftable (Clone() is virtual -> a TiXmlText)
+    mov     dword [ebx+0x90+0x14], XML_TYPE_TEXT
+    mov     dword [ebx+0x90+0x40], 0           ; cdata = false
     push    eax
     mov     ecx, edi
     call    FUN_xml_insert
@@ -1268,23 +1551,46 @@ co_build:
     mov     byte [edi], 0
     ret
 
-; co_position -- fill g_co_px/g_co_py (floats). esi=this.  Each axis uses the
-; CoordX/CoordY literal when it is >= 0, otherwise the automatic placement:
-; horizontally centered on the map, just below the frame.  Called inside
-; co_render's pushad, so eax is free.
-co_position:                             ; needs g_co_w filled by GetSize
-    mov     eax, [g_co_cy]
-    test    eax, eax
-    js      .auto_y
-    cvtsi2ss xmm0, eax
+; co_position -- fill g_co_px/g_co_py (floats). esi=this.  Called inside
+; co_render's pushad after GetSize/GetExtents, so eax is free.
+;
+; Vertical: the box (the element's background, g_co_eh tall from GetExtents)
+; is anchored to the rendered frame quad.  RenderImpl draws that quad from
+; (this+0, this+4) with size (ppu*this+0xa0, ppu*this+0xa4) px: the
+; [esp+8]/[esp+0x10] locals stored at 10070d04/10070d2c and used for the
+; frame vertices at 10071246 (the same quad carries the square frame).  Both
+; the quad and the box cover pixel rows [y, y+h), so "bottom rows coincide"
+; is py + eh == top + H.  Y is a signed pixel offset from the chosen edge:
+;   bottom  box bottom = frame bottom - Y   (Y > 0 moves it up, into the frame)
+;   top     box top    = frame top    + Y   (Y > 0 moves it down, into the frame)
+;   center  box centre = frame centre + Y   (Y > 0 moves it down)
+; Verified in Hook.dll's element update (FUN_100789b0): the location is the
+; top-left of the background box, whose size is text + the four borders, and
+; GetExtents returns exactly that box; the box quad uses the same -0.5
+; pixel-centre convention as the frame quad.
+; Horizontal: the X literal when >= 0, otherwise centered on the map.
+co_position:
+    movss   xmm1, [esi+8]                ; pixels-per-unit
+    mulss   xmm1, [esi+0xa4]             ; * frame height (units) = H px
+    movss   xmm0, [esi+4]                ; frame top (screen Y)
+    cvtsi2ss xmm3, dword [g_co_cy]       ; Y offset (signed)
+    mov     eax, [g_co_va]
+    cmp     eax, CO_VA_TOP
+    je      .top
+    cmp     eax, CO_VA_CENTER
+    je      .center
+    addss   xmm0, xmm1                   ; bottom: py = top + H - eh - Y
+    subss   xmm0, [g_co_eh]
+    subss   xmm0, xmm3
     jmp     .y_done
-.auto_y:
-    movss   xmm0, [esi+0x24]             ; map diameter (units)
-    mulss   xmm0, [esi+8]                ; * pixels-per-unit
-    mulss   xmm0, [co_half]              ; radius = *0.5
-    mulss   xmm0, [co_framek]            ; frame reaches a bit past the map
-    addss   xmm0, [co_margin]
-    addss   xmm0, [esi+0x20]             ; + center Y
+.center:
+    subss   xmm1, [g_co_eh]              ; py = top + (H - eh) * 0.5 + Y
+    mulss   xmm1, [co_half]
+    addss   xmm0, xmm1
+    addss   xmm0, xmm3
+    jmp     .y_done
+.top:
+    addss   xmm0, xmm3                   ; py = top + Y
 .y_done:
     movss   [g_co_py], xmm0
     mov     eax, [g_co_cx]
@@ -1369,12 +1675,20 @@ co_render:
     push    eax
     mov     edx, [eax]
     call    [edx]
+    mov     ecx, [g_co_label]            ; rasterize the new text now so the sizes below are current
+    call    co_hook_update
     mov     eax, [g_co_label]            ; GetSize(&w, &h) of the text just set
     push    g_co_h
     push    g_co_w
     push    eax
     mov     edx, [eax]
     call    [edx+0x34]
+    mov     eax, [g_co_label]            ; GetExtents(&w, &h): the background box
+    push    g_co_eh
+    push    g_co_ew
+    push    eax
+    mov     edx, [eax]
+    call    [edx+0x30]
     call    co_position                  ; -> g_co_px / g_co_py
     mov     eax, [g_co_label]            ; SetPosition(x, y) -- floats BY VALUE
     push    dword [g_co_py]
@@ -1382,6 +1696,21 @@ co_render:
     push    eax
     mov     edx, [eax]
     call    [edx+0x28]
+    ; Draw it ourselves, on top of everything RenderImpl drew: rebuild the
+    ; vertices for the new location, draw, then clear the draw-pass flag so
+    ; the engine's own text pass (which runs before OnRender) skips it.
+    cmp     dword [g_co_hk_draw], 0
+    je      .done
+    cmp     byte [g_co_hook_on], 0
+    je      .done
+    mov     ecx, [g_co_label]
+    call    co_hook_update
+    mov     eax, [g_co_label]
+    mov     byte [eax+EL_DRAWVIS], 1     ; the draw routine requires it (the update only sets it when dirty)
+    mov     ecx, eax
+    call    [g_co_hk_draw]
+    mov     eax, [g_co_label]
+    mov     byte [eax+EL_DRAWVIS], 0
     jmp     .done
 .hide:
     mov     eax, [g_co_label]
@@ -1394,6 +1723,15 @@ co_render:
 .done:
     popad
     mov     eax, [esi+0xd8]              ; displaced instruction
+    ret
+
+; co_hook_update -- ecx = element: Hook.dll's element update (no-op when the
+; routine was not resolved or nothing is dirty)
+co_hook_update:
+    cmp     dword [g_co_hk_update], 0
+    je      .r
+    call    [g_co_hk_update]
+.r:
     ret
 
 ; cave_unload -- called from FfxiDB::OnUnload (hook at 0x1006a476, displacing
@@ -1414,6 +1752,8 @@ cave_unload:
     mov     edx, [eax]
     call    [edx+0x10]                   ; Delete("__FFXIDB_COORDS__")
     mov     dword [g_co_label], 0
+    mov     dword [g_co_hk_update], 0
+    mov     dword [g_co_hk_draw], 0
     mov     byte [g_lt_init], 0          ; next load behaves like a fresh image
     pop     edx
     pop     ecx
@@ -1432,8 +1772,6 @@ str_sq:       db "sq", 0
 
 ; --- coordinate overlay state/constants ---
 co_half:      dd 0x3f000000              ; 0.5
-co_framek:    dd 0x3fa00000              ; 1.25 (frame extends past the map)
-co_margin:    dd 0x41200000              ; 10.0 px gap below the frame
 g_co_size:    dd 0x41400000              ; font size (FontSize, default 12.0)
 g_co_on:      db 0                        ; Coords enabled
 g_lt_init:    db 0                        ; cave_loadtex has run once
@@ -1447,13 +1785,20 @@ g_co_py:      dd 0
 g_co_map:     dd 0, 0                     ; player map-space X/Y from FUN_map_coords
 g_co_w:       dd 0                        ; text width  (GetSize)
 g_co_h:       dd 0                        ; text height (GetSize)
+g_co_ew:      dd 0                        ; background box width  (GetExtents)
+g_co_eh:      dd 0                        ; background box height (GetExtents)
+g_co_va:      dd CO_VA_BOTTOM             ; VAlign: 0 bottom / 1 top / 2 center
+g_co_hk_update: dd 0                      ; Hook.dll text element update routine (absolute, run-time)
+g_co_hk_draw:   dd 0                      ; Hook.dll text element draw routine (absolute, run-time)
+g_co_hook_on:   db 1                      ; "coords hook on|off": draw on top ourselves (1) or let the engine (0)
+align 4
 g_co_buf:     times 48 db 0
 co_pad:       dd 0x40800000              ; 4.0 px background border around the text
 g_co_fg:      dd 0xffffffff              ; text colour ARGB (TextColor)
 g_co_bg:      dd 0xa0202020              ; background colour ARGB (BackgroundColor)
 g_co_tmp:     dd 0
 g_co_cx:      dd -1                       ; X (screen px) or -1 = auto
-g_co_cy:      dd -1                       ; Y (screen px) or -1 = auto
+g_co_cy:      dd 0                        ; Y: signed px offset from the VAlign edge (see co_position)
 g_co_sizei:   dd 12                       ; FontSize as an int (for show/save)
 g_co_ok:      db 0                        ; last parse succeeded
 align 4
@@ -1468,7 +1813,9 @@ co_key_tab:   dd kd_enabled, 7, co_set_enabled
               dd kd_bgcolor, 15, co_set_bgcolor
               dd kd_x, 1, co_set_x
               dd kd_y, 1, co_set_y
+              dd kd_valign, 6, co_set_valign
               dd 0, 0, 0
+co_va_names:  dd s_bottom, s_top, s_center   ; indexed by g_co_va
 kd_coords:    db "Coords", 0
 kd_enabled:   db "Enabled", 0
 kd_font:      db "Font", 0
@@ -1477,16 +1824,28 @@ kd_textcolor: db "TextColor", 0
 kd_bgcolor:   db "BackgroundColor", 0
 kd_x:         db "X", 0
 kd_y:         db "Y", 0
+kd_valign:    db "VAlign", 0
+s_top:        db "top", 0
+s_bottom:     db "bottom", 0
+s_center:     db "center", 0
 s_true:       db "true", 0
 s_false:      db "false", 0
 s_on:         db "on", 0
 s_off:        db "off", 0
 s_auto:       db "auto", 0
+s_debug:      db "debug", 0
+s_hook:       db "hook", 0
+s_dbg_el:     db "co dbg: el vt upd drw hook: ", 0
+s_dbg_fl:     db "co dbg: alive vis e0-e3 tw th lx ly dev tex: ", 0
+s_dbg_pl:     db "co dbg: px py w h ew eh: ", 0
+s_dbg_fr:     db "co dbg: fx fy ppu fw fh dev va cy on: ", 0
+msg_hook_on:  db "FFXIDB: coords drawn by the cave (hook on).", 0
+msg_hook_off: db "FFXIDB: coords drawn by the engine (hook off).", 0
 s_colon:      db ": ", 0
 s_auto_sfx:   db " (auto)", 0
 g_co_empty:   db 0
 msg_hdr:      db "FFXIDB coords:", 0
-msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y.", 0
+msg_unknown:  db "FFXIDB: unknown coords setting. Settings: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign.", 0
 msg_bad:      db "FFXIDB: invalid value for that coords setting.", 0
 g_co_out:     times 256 db 0             ; chat line being built
 g_co_val:     times 80 db 0              ; one setting as text
@@ -1517,7 +1876,7 @@ co_help:
     db "    \cs(255,255,255)drn|delete-range <radius>\cr - Deletes a previously defined range.", 10
     db "    \cs(255,255,255)tl|target-line\cr - Toggles target line visibility on the minimap.", 10
     db "    \cs(255,255,255)sq|square\cr - Toggles the square minimap frame.", 10
-    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y."
+    db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

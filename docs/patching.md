@@ -57,7 +57,7 @@ Launch, and enable features from the Windower console:
 - `//ffxidb coords` (or `co`) — show every overlay setting;
   `//ffxidb coords <setting>` shows one, `//ffxidb coords <setting> <value>`
   sets it, applies it and saves. Settings: `enabled`, `font`, `fontsize`,
-  `textcolor`, `backgroundcolor`, `x`, `y`. The stock `//ffxidb` help now
+  `textcolor`, `backgroundcolor`, `x`, `y`, `valign`. The stock `//ffxidb` help now
   lists both commands.
 
 Revert: `cp /path/to/FFXIDB.dll.orig /path/to/plugins/FFXIDB.dll`.

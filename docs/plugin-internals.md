@@ -55,8 +55,9 @@ map loads (and textures/label are created) **before** settings are applied.
 
 | offset | meaning |
 |---|---|
-| `+0x00`/`+0x04` | minimap X / Y (screen) |
+| `+0x00`/`+0x04` | minimap X / Y (screen): top-left of the frame quad |
 | `+0x08` | pixels-per-unit |
+| `+0xa0`/`+0xa4` | frame width / height (units). `RenderImpl` stores `+0x08 * +0xa0` and `+0x08 * +0xa4` at `10070d04`/`10070d2c` and draws the ring/square frame quad from `(+0x00 - 0.5, +0x04 - 0.5)` to `(+0x00 + w - 0.5, +0x04 + h - 0.5)` at `10071246`, i.e. pixel rows `+0x04 .. +0x04 + h - 1`; `+0x1c`/`+0x20` = `+0x00 + w/2`, `+0x04 + h/2` |
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
@@ -100,6 +101,9 @@ Called as `method(... args ..., device)` stdcall via `[vtable + idx]`:
 | `0x4c` | SetRightJustified(element, int) | `set_right_justified` |
 | `0x50` | SetBgBorderSize(element, float) | `set_bg_border_size` |
 
+Slots `0x0c`, `0x24`, `0x40` (Hook.dll `10078520`, `10078360`, `10077ee0`) are
+not bound by LuaCore and are unused here.
+
 The "LuaCore" column comes from `plugins/LuaCore.dll`'s `windower.text.*`
 bindings (registered at `1007eeb3`, each `push fn / mov edx,name`): every
 binding fetches the text service via `core+4` → vtbl `0x10` → collection, looks
@@ -107,6 +111,48 @@ the element up with collection vtbl `0x08` Get(name) (stock FFXIDB uses vtbl
 `0x00` GetOrCreate), then calls the slot above. The text objects, including
 their background box, are drawn by the engine **before** plugin `OnRender`, so
 anything a plugin draws in `RenderImpl` lands on top of them.
+
+## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
+
+The element object behind the vtable above lives in Hook.dll (vtable at RVA
+`0x1861c4`; the interface pointer *is* the object, vtable at `+0`). Relevant
+fields and routines, from the decompiled `Hook.dll`:
+
+| what | where | notes |
+|---|---|---|
+| alive | `+0x1c` byte | 0 after Delete; the manager's update pass compacts dead entries out |
+| visible (requested) | `+0x30` byte | set by SetVisible (`10077cb0`), which also marks both dirty flags |
+| bg visible (requested) | `+0x35` byte | |
+| text | `+0x38` std::string | SetText (`10077d10`) compares and only dirties on change |
+| location | `+0x50`/`+0x54` floats | SetLocation (`10077fd0`) compares, dirties `+0xe0` only |
+| fixed size | `+0x58`/`+0x5c` | `< 0` = auto (text size) |
+| borders | `+0x84` L, `+0x88` T, `+0x8c` R, `+0x90` B floats | SetBgBorderSize sets them |
+| right-justified | `+0x94`/`+0x98` | 0 = location is the top-left |
+| element mutex | `+0xb0` | locked by every method |
+| dirty | `+0xe0` byte | anything changed → update rebuilds vertices |
+| re-rasterize | `+0xe1` byte | text/font/colour/visibility changed → GDI+ raster + new texture |
+| draw-visible / draw-bg | `+0xe2` / `+0xe3` bytes | **what the draw routine checks**; copied from `+0x30`/`+0x35` at the end of each update |
+| text size | `+0xe4`/`+0xe8` floats | rasterized text width/height (0 while invisible) |
+| text quad / bg quad | `+0x10c` / `+0x17c` | 4 × 0x1c-byte XYZRHW+diffuse+uv vertices |
+| device | `+0x20` | the same device wrapper layout FFXIDB uses at `this+0xd8` |
+| update | `FUN_100789b0` thiscall(ecx=el) | returns at once unless `+0xe0`; rasterizes when `+0xe1`; rebuilds both quads; sets `+0xe2/+0xe3` |
+| draw | `FUN_100796e0` thiscall(ecx=el) | requires `+0xe2 && +0x1c`; sets its own FVF/render/texture-stage states; bg quad then text quad via device `0x120` DrawPrimitiveUP |
+
+Geometry (no right-justify): bg box from `(X, Y)` to `(X + textW + L + R,
+Y + textH + T + B)`, text quad at `(X + L, Y + T)`; both with the `-0.5`
+pixel-centre offset. GetExtents (`100783f0`) returns the bg box size,
+GetSize (`10078490`) the text size plus `T + B` on both axes.
+
+Per-frame order (device wrapper `1005e5b0` → `1005ee20`, then `1005e630` →
+`1005f070`): plugins' `OnUpdate` → text manager update pass (`10076fb0`:
+compact the list, then update every element) → … → text draw pass (every
+element's draw, under the manager mutex) → **plugins' `OnRender`** → console /
+FPS elements. This is why a plugin quad covers text objects, and why the
+coordinate overlay drives the update and draw routines itself from the tail of
+`RenderImpl` and clears `+0xe2` afterwards (see `co_render`). Hook.dll is
+relocated at load; the cave recovers its base as `vtable - 0x1861c4` and
+checks that `vtable+0x28` then equals base + `0x77fd0` before using the
+routines (`co_hook_resolve`).
 
 The engine default font object `"Consolas"` is the static at `0x100c5b60`.
 
@@ -170,14 +216,20 @@ with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
 - **TinyXML from the cave** (copied from how `FUN_100238d0` writes
   `global`): build a stack temp, `InsertEndChild` clones it, destroy the
   temp. `FUN_10075e70(thiscall temp, const char*)` TiXmlElement temp (0x8c
-  bytes), `FUN_10013990(thiscall temp, const char*)` TiXmlText temp (0x40),
-  `FUN_10076110(thiscall parent, const TiXmlNode*)` InsertEndChild → new node,
-  `vtbl+0x14` ToElement. Destroy an element temp with the vftable reset to
-  `0x100b7294` then `FUN_10075910` (element part), `FUN_1003aa70` on
-  `temp+0x40` (attribute set), `FUN_100761e0` (node part); a text temp with
-  vftable `0x100b018c` then `FUN_100761e0`. TiXmlNode layout: `+0x14` type
-  (1 element, 2 comment, 4 text), `+0x18` first child, `+0x20` value
-  `std::string`, `+0x3c` next sibling.
+  bytes); `FUN_10013990(thiscall temp, const char*)` is the **TiXmlComment**
+  ctor (vftable `0x100b018c`, type 2) — there is no TiXmlText ctor in the
+  image, the stock save fills a TiXmlText temp inline (vftable `0x100b001c`,
+  type 4, 0x44 bytes with a cdata flag at `+0x40`). The cave builds the
+  comment temp and re-types it (vftable, `+0x14 = 4`, `+0x40 = 0`) before
+  inserting, because `InsertEndChild` clones through the virtual `Clone()`;
+  the first version skipped this and wrote every value as `<!--…-->`, which
+  the loader then read as empty. `FUN_10076110(thiscall parent, const
+  TiXmlNode*)` InsertEndChild → new node, `vtbl+0x14` ToElement. Destroy an
+  element temp with the vftable reset to `0x100b7294` then `FUN_10075910`
+  (element part), `FUN_1003aa70` on `temp+0x40` (attribute set),
+  `FUN_100761e0` (node part); a text temp with `FUN_100761e0`. TiXmlNode
+  layout: `+0x14` type (1 element, 2 comment, 4 text), `+0x18` first child,
+  `+0x20` value `std::string`, `+0x3c` next sibling.
 
 Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,
 `BackgroundColor`, `Font`, `CoordX`, `CoordY`) are no longer read; a flat
