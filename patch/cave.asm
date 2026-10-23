@@ -95,6 +95,12 @@ rs_load:
     test    eax, eax
     jz      .fail
     mov     [g_fn_ll], eax
+    push    s_FreeLibrary
+    push    ebx
+    call    [IAT_GetProcAddress]
+    test    eax, eax
+    jz      .fail
+    mov     [g_fn_fl], eax
     ; our own path: STOCK(0) is the relocated image base, i.e. our HMODULE
     push    PATH_WCHARS
     push    g_path
@@ -305,6 +311,14 @@ co_render:
 ;  cave_unload -- from FfxiDB::OnUnload (hook at 0x1006a476). ecx = this.
 ;  Displaced: mov word [ecx+0x380],0; the stock code then expects
 ;  eax = [ecx+0x378].
+;  After the Rust side has torn down, the companion is FreeLibrary'd so a
+;  rebuilt ffxidb_rs.dll is picked up by `//load ffxidb` (this DLL is
+;  remapped fresh by Windower; without the free the companion's refcount
+;  stays at one and LoadLibraryW returns the stale copy). g_api is zeroed
+;  and g_tried set first, so any hook that fires during the rest of the
+;  teardown falls through to stock code instead of into unmapped memory.
+;  Rule for the Rust side: nothing in it may be referenced from outside
+;  (threads, installed hooks, callbacks) once unload() returns.
 ; =====================================================================
 cave_unload:
     push    ecx
@@ -314,6 +328,14 @@ cave_unload:
     jz      .d
     push    dword [esp+4]               ; this (the saved ecx)
     call    [eax+RS_UNLOAD]             ; unload(this)
+    mov     dword [g_api], 0
+    mov     byte [g_tried], 1
+    mov     eax, [g_mod]
+    test    eax, eax
+    jz      .d
+    mov     dword [g_mod], 0
+    push    eax
+    call    [g_fn_fl]                   ; FreeLibrary(ffxidb_rs.dll)
 .d:
     pop     edx
     pop     ecx
@@ -400,6 +422,7 @@ g_api:        dd 0                      ; the Rust API table, 0 until loaded
 g_mod:        dd 0                      ; ffxidb_rs.dll module handle
 g_fn_gmfn:    dd 0                      ; kernel32!GetModuleFileNameW
 g_fn_ll:      dd 0                      ; kernel32!LoadLibraryW
+g_fn_fl:      dd 0                      ; kernel32!FreeLibrary
 g_gate:       db 0                      ; this frame's map_gate result
 g_tried:      db 0                      ; rs_load ran (success or not)
 g_warned:     db 0                      ; the missing-DLL message was printed
@@ -412,6 +435,7 @@ ws_dllname:   dw __utf16__("ffxidb_rs.dll"), 0
 ws_kernel32:  dw __utf16__("kernel32.dll"), 0
 s_GetModuleFileNameW: db "GetModuleFileNameW", 0
 s_LoadLibraryW:       db "LoadLibraryW", 0
+s_FreeLibrary:        db "FreeLibrary", 0
 s_entry:      db "ffxidb_rs_api", 0
 msg_noapi:    db "FFXIDB: ffxidb_rs.dll not found next to FFXIDB.dll (or wrong version); square mode and coords are off.", 0
 

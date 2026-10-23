@@ -8,6 +8,7 @@
 //! letter = 'A' + trunc((px - 16) / 32)      number = trunc((py - 16) / 32) + 1
 //! ```
 
+use crate::menu::MapView;
 use crate::settings::MapRect;
 
 pub const CELL: i32 = 32;
@@ -55,9 +56,80 @@ pub fn map_px_from_screen(mouse: (f32, f32), rect: &MapRect) -> Option<(i32, i32
     Some((px as i32, py as i32)) // `as` truncates toward zero, like cvttss2si
 }
 
+/// Map pixel under a screen point through the game's live view. `ui_px` is
+/// screen pixels per menu unit (the mouse is in screen pixels, the view in
+/// menu units). None when the point is outside the 512 px image.
+pub fn map_px_from_view(mouse: (f32, f32), view: &MapView, ui_px: f32) -> Option<(i32, i32)> {
+    if !(ui_px > 0.0 && view.zoom > 0.0) {
+        return None;
+    }
+    let (ox, oy) = view.visible_origin();
+    let px = mouse.0 / ui_px / view.zoom + ox;
+    let py = mouse.1 / ui_px / view.zoom + oy;
+    if !(0.0..MAP_SIZE).contains(&px) || !(0.0..MAP_SIZE).contains(&py) {
+        return None;
+    }
+    Some((px as i32, py as i32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The view logged on 2026-10-22 at rest, minimum zoom, after the opening
+    /// scroll (UI 1536x864, screen 3840x2160 so 2.5 px per unit).
+    fn rest_view() -> MapView {
+        MapView {
+            pan: (-239.0, -157.5),
+            base: (-239.0, -256.0),
+            zoom: 3.0,
+            ui_size: (1536.0, 864.0),
+        }
+    }
+
+    #[test]
+    fn live_view_min_zoom_spans_the_width() {
+        let v = rest_view();
+        assert_eq!(v.visible_origin(), (0.0, 98.5));
+        // left screen edge is image x 0; the right edge is just past 511
+        assert_eq!(map_px_from_view((0.0, 0.0), &v, 2.5), Some((0, 98)));
+        assert_eq!(map_px_from_view((3839.0, 0.0), &v, 2.5), Some((511, 98)));
+        assert_eq!(map_px_from_view((3840.0, 0.0), &v, 2.5), None);
+        // 288 image rows are visible: 98.5 .. 386.5
+        assert_eq!(map_px_from_view((0.0, 2159.0), &v, 2.5), Some((0, 386)));
+        // one grid cell is 32 * 3 * 2.5 = 240 screen px wide
+        assert_eq!(map_px_from_view((240.0 * 2.0, 0.0), &v, 2.5), Some((64, 98)));
+    }
+
+    #[test]
+    fn live_view_zoomed_and_panned() {
+        let v = MapView {
+            pan: (-89.0, -49.5),
+            base: (-239.0, -256.0),
+            zoom: 12.0,
+            ui_size: (1536.0, 864.0),
+        };
+        assert_eq!(v.visible_origin(), (150.0, 206.5));
+        // 128 x 72 image px visible; the far corner is inside the image
+        assert_eq!(map_px_from_view((0.0, 0.0), &v, 2.5), Some((150, 206)));
+        assert_eq!(map_px_from_view((3839.0, 2159.0), &v, 2.5), Some((277, 278)));
+        // the top of the image scrolled off: pointer above row 0 is impossible
+        // here, but a view panned to the top edge gives None above it
+        let top = MapView {
+            pan: (-239.0, -256.0),
+            ..rest_view()
+        };
+        assert_eq!(map_px_from_view((0.0, -1.0), &top, 2.5), None);
+        assert_eq!(map_px_from_view((0.0, 0.0), &top, 2.5), Some((0, 0)));
+    }
+
+    #[test]
+    fn live_view_rejects_bad_factors() {
+        let v = rest_view();
+        assert_eq!(map_px_from_view((10.0, 10.0), &v, 0.0), None);
+        let flat = MapView { zoom: 0.0, ..v };
+        assert_eq!(map_px_from_view((10.0, 10.0), &flat, 2.5), None);
+    }
 
     #[test]
     fn letters_follow_the_client_grid() {

@@ -31,6 +31,14 @@ pub enum Diag {
     Ptrs(u32),
     /// `coords dumpimg`: write FFXiMain's live image to disk.
     DumpImg,
+    /// `coords watch` on: open the log file.
+    WatchStart,
+    /// Every frame while `coords watch` is on: snapshot/diff the mapframe
+    /// object (it exists only while the map is open, when the chat input is
+    /// unavailable, so no typed command can see it).
+    WatchTick,
+    /// `coords watch` off: summarise and close the log.
+    WatchStop,
 }
 
 pub trait Host {
@@ -79,6 +87,8 @@ pub trait Host {
 
     // --- the game's full-screen map window --------------------------------
     fn map_window_open(&mut self) -> bool;
+    /// The open map's pan/zoom, or None when closed or unreadable.
+    fn map_view(&mut self) -> Option<crate::menu::MapView>;
 
     // --- diagnostics ------------------------------------------------------
     fn diagnostic(&mut self, what: Diag, overlay: &crate::overlay::Overlay);

@@ -7,6 +7,62 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-22, night: the map view state is found.** `//unload` + `//load`
+with a rebuilt Rust DLL works in game (free-on-unload verified, no crash).
+`coords watch` ran through open / pan / pan back / zoom in / zoom out /
+close, then a zoom-only session (log copied to the session scratchpad;
+the facts are in plugin-internals.md "FFXiMain menus"). Result: the view
+state is a heap struct at `[mapframe+0x0c]`; `+0x24`/`+0x28` are pan,
+`+0x58` is the zoom (3.0 min … 12.0 max, continuous, limits at
+`+0x60`/`+0x64`), `+0x3c`/`+0x40` also move with zoom. Nothing else in
+the object or its pointer targets moves with the view. FFXiMain also keeps
+the live object pointer at `.data` RVA `0x621890`. From the user: pan is
+the left stick (numpad 2/4/6/8 unconfirmed), zoom the right stick or
+numpad 9/3 or `,`/`.`, smooth not stepped; the map is never fully visible,
+min zoom is edge-to-edge horizontally with the top/bottom cut off; the
+window itself does not move. The
+units were then read from the decompiled dump (Ghidra headless on
+`ffximain_dump.bin`, `tools/ghidra/DumpRefs.java` + `FindFieldUsers.java`;
+the analysis took 4 minutes): pan is in map px with the visible top-left
+at `pan - base` (`base` = shorts at `+0x54`/`+0x56`), zoom is UI units per
+map px, and the UI ("menu") size is 1536×864 here = back buffer / Windower
+uiscale. Full field list in plugin-internals.md. **Verified in game ("perfect"):** `menu::read_map_view` + `grid::map_px_from_view`; the
+pointer branch of `Overlay::overlay` now uses the live view (`image =
+mouse / ui_scale / zoom + pan - base`), hides the box when the pointer is
+off the image, and falls back to the `mapcal` rect only when the view is
+unreadable. The remaining assumption is `ui_scale` (`this+0xc4`) as
+screen px per menu unit: correct on this 3840-wide setup (3840 / 2.5 =
+1536) but not yet checked at another window size; `coords watch`'s
+`dwell` lines (mouse, player map px, view floats) are the tool to check
+it with. The image dump and the watch log are kept outside the repo
+(scratchpad of the 2026-10-22 session; regenerate with `dumpimg` /
+`watch`).
+
+**2026-10-22, evening: `coords watch` added for the pan/zoom hunt.** The
+in-game check of the Rust build is clean (no crashes; pointer-follow and the
+saved rect work). Inputs, from the user: **pan** = controller left stick
+(numpad 2/4/6/8 reportedly, unconfirmed); **zoom** = right stick up/down,
+numpad 9/3, or `,` / `.`. Plan step 1 (dump the mapframe object while
+panning) could not be done by hand: the object exists only while the map is
+open, and the chat input is unavailable then, so `coords debug` reports it
+as `00000000` and `coords mem #addr` can never see it (`coords mem 0` also
+armed a zero-frame delay that never fired; now rejected). New unlisted
+subcommand `coords watch` (toggle, `debug.rs` `watch`): armed from chat, it
+runs every frame from `map_gate`; when the mapframe object appears it logs
+the object (0x100 bytes), its header, every pointer found in it with 0x80
+bytes behind each, and the image locations pointing at the object; then
+every 5 frames it logs each changed dword (object and pointer targets) with
+the mouse position; on close it logs how often each offset changed.
+Everything appends to `C:\ffxidb_watch.txt` in the Wine prefix
+(`drive_c/ffxidb_watch.txt`); chat only gets open/close one-liners. The
+shim used to leak `ffxidb_rs.dll`'s module reference, so `//load ffxidb`
+reused the stale copy and a rebuilt Rust DLL needed a game restart;
+`cave_unload` now zeroes the API pointer and `FreeLibrary`s it (see
+docs/architecture.md for the lifetime rule this imposes on the Rust side).
+Untested in game at the time of writing. Next: confirm `//unload` +
+`//load` works, run the watch (open, rest, pan, zoom, close), then diff
+the log.
+
 **2026-10-22, later: the Rust hybrid is verified in game.** Two crashes on
 the first launch, both in `map_loaded` code that had never executed in the
 port: (1) `this+0x210` is a *pointer to* the texture-factory holder, not the
@@ -57,8 +113,8 @@ crashes during login with a clean rebuild of the HideOnMap commit, cause
 unknown (no backtrace; Lumoria log keeping is now on), and one on alt-tab
 with the current build.
 
-**Resume at "NEXT: pointer coordinates on the full-screen map (pan/zoom)"
-below (2026-10-22).** Everything through the pointer-follow plumbing and
+**The "NEXT: pointer coordinates on the full-screen map (pan/zoom)" section
+below is done as of 2026-10-22 (live view); it is kept as the record of how.** Everything through the pointer-follow plumbing and
 the `mapcal` stopgap is built, installed and run in game (Rust hybrid);
 `mapcal` works but is only as good as its two samples; the open
 problem is reading the map's live pan/zoom view from FFXiMain. The notes

@@ -120,6 +120,23 @@ pub mod ffx {
     pub const HDR_NAME: u32 = 0x46;
     pub const STATE_CLOSED: u32 = 0xe;
     pub const MGR_FOCUS: u32 = 0x54;
+
+    // The map view state hangs off the mapframe object (found 2026-10-22 by
+    // diffing the object while panning/zooming, then read in the decompiled
+    // open routine `FUN_0bed9a50` / clamp `FUN_0becf990` / zoom `FUN_0becdee0`
+    // of the 2026-10-22 image dump; see plugin-internals.md "FFXiMain menus").
+    pub const MENU_VIEW: u32 = 0x0c; // pointer to the view struct
+    pub const VIEW_PAN_X: u32 = 0x24; // f32, map px: visible left = pan - base
+    pub const VIEW_PAN_Y: u32 = 0x28;
+    pub const VIEW_BASE_X: u32 = 0x54; // i16, the pan value for image x = 0
+    pub const VIEW_BASE_Y: u32 = 0x56;
+    pub const VIEW_ZOOM: u32 = 0x58; // f32, UI units per map px
+    pub const VIEW_ZOOM_MIN: u32 = 0x60; // f32 (= UI width / 512)
+    pub const VIEW_ZOOM_MAX: u32 = 0x64;
+    /// Menu-space ("UI") size as two i16 (w, h); the origin pair sits 4 bytes
+    /// before it. Zoom min = (w - origin_x) / 512.
+    pub const UI_SIZE_RVA: u32 = 0x3018b8;
+    pub const UI_ORIGIN_RVA: u32 = 0x3018b4;
 }
 
 /// LuaCore.dll (diagnostics only).

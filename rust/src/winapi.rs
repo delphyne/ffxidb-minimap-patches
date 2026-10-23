@@ -19,6 +19,8 @@ pub const MEM_COMMIT: u32 = 0x1000;
 pub const PAGE_GUARD: u32 = 0x100;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
 pub const CREATE_ALWAYS: u32 = 2;
+pub const OPEN_ALWAYS: u32 = 4;
+pub const FILE_APPEND_DATA: u32 = 0x4;
 pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 pub const INVALID_HANDLE_VALUE: u32 = 0xffff_ffff;
 

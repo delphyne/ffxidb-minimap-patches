@@ -141,6 +141,10 @@ in the `POL1` section until the loader unpacks it), so these came from
 | Open/close by name | `024ee350` | thiscall(mgr, name, flag, x): creates the 0xd4 object when missing |
 | guard bytes | `0x0b25b4` | `68 <name VA> B9 <mgr VA> E8 …` (push "menu    mapframe"; mov ecx, manager; call Show) — the cave checks these before using any of the above |
 
+| current mapframe object | `0x621890` (`.data`) | holds the live object pointer while the map is open (`0x62188c` holds `object+0xf0`); found by `coords watch`'s image scan, 2026-10-22 |
+| map view state | `[object+0x0c]` (heap, ≥ 0x80 bytes) | found 2026-10-22 by diffing the object while panning/zooming (`coords watch`), then read in the decompiled image dump: open routine `img+0x1f9a50` (`FUN_0bed9a50` at base `0x0bce0000`), pan clamp / scroll-to `img+0x1ef990`, zoom step `img+0x1edee0`, limits recompute `img+0x1ee040`. Floats: `+0x24`/`+0x28` **pan** (map px; the image pixel at the visible top-left is `pan - base`), `+0x2c`/`+0x30` scroll target, `+0x34`/`+0x38` pan min (= `base`), `+0x3c`/`+0x40` pan max (= `base + 512 - ui_size/zoom`), `+0x58` **zoom** = UI units per map px (min `+0x60` = UI width / 512 = 3.0 at 1536 wide, max `+0x64` = 12.0, continuous), `+0x68` the zoom the window opened with, `+0xbc`/`+0xc0` the zoom animation's centre, `+0xe8` its progress. Shorts: `+0x1c`/`+0x1e` (600, 432), `+0x20`/`+0x22` the point to centre on at open, `+0x54`/`+0x56` **base** (-239, -256 observed; the pan value for image pixel 0), `+0x6c`/`+0x6e` (20, 1), `+0x7c..+0x82` margins (0). `+0x14` state byte (0x2b/0x03 open, 0x63/0xc3 closing). So for a mouse point `m` in screen px: `image = m / ui_px / zoom + pan - base`, with `ui_px` = screen px per menu unit (the plugin's `this+0xc4` factor on this setup; verify on other window sizes). |
+| menu-space size | `0x3018b8` (`.data`, two i16 w,h; origin pair at `0x3018b4`) | 1536×864 with Windower `uiscale 2.5` on a 3840×2160 buffer, i.e. buffer / uiscale |
+
 The LuaCore `menu_open` structure (`[[LuaCore+0x1ca420]+0x38]`, byte `+0x74`)
 is a different, heap-allocated object and carries no name.
 

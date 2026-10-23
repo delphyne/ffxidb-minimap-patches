@@ -53,6 +53,64 @@ pub fn find_map_menu(mem: &impl Mem, base: u32) -> Option<u32> {
     None
 }
 
+/// The full-screen map's live view: where the 512 px image sits.
+///
+/// `pan - base` is the image pixel at the top-left of the visible area and
+/// `zoom` is UI units per image pixel, so for a point `ui` (menu units from
+/// the top-left of the screen) `image = ui / zoom + pan - base`. The pan is
+/// clamped by the game to `[base, base + 512 - ui_size / zoom]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapView {
+    pub pan: (f32, f32),
+    pub base: (f32, f32),
+    pub zoom: f32,
+    /// Menu-space size, for callers that want the visible extent.
+    pub ui_size: (f32, f32),
+}
+
+impl MapView {
+    /// Image pixel at the top-left of the visible area.
+    pub fn visible_origin(&self) -> (f32, f32) {
+        (self.pan.0 - self.base.0, self.pan.1 - self.base.1)
+    }
+}
+
+/// Read the view of the open map window; None when the map is closed or the
+/// struct does not look like one (zoom outside its own limits, absurd pan).
+pub fn read_map_view(mem: &impl Mem, base: u32) -> Option<MapView> {
+    let menu = find_map_menu(mem, base)?;
+    if mem.u32(menu + MENU_STATE) == STATE_CLOSED {
+        return None;
+    }
+    let v = mem.u32(menu + MENU_VIEW);
+    if v == 0 {
+        return None;
+    }
+    let zoom = mem.f32(v + VIEW_ZOOM);
+    let (zmin, zmax) = (mem.f32(v + VIEW_ZOOM_MIN), mem.f32(v + VIEW_ZOOM_MAX));
+    if !(zmin > 0.0 && zmin <= zoom && zoom <= zmax && zmax < 1000.0) {
+        return None;
+    }
+    let pan = (mem.f32(v + VIEW_PAN_X), mem.f32(v + VIEW_PAN_Y));
+    if !(pan.0.abs() < 4096.0 && pan.1.abs() < 4096.0) {
+        return None;
+    }
+    let base_px = (
+        mem.u16(v + VIEW_BASE_X) as i16 as f32,
+        mem.u16(v + VIEW_BASE_Y) as i16 as f32,
+    );
+    let ui_size = (
+        (mem.u16(base + UI_SIZE_RVA) as i16 - mem.u16(base + UI_ORIGIN_RVA) as i16) as f32,
+        (mem.u16(base + UI_SIZE_RVA + 2) as i16 - mem.u16(base + UI_ORIGIN_RVA + 2) as i16) as f32,
+    );
+    Some(MapView {
+        pan,
+        base: base_px,
+        zoom,
+        ui_size,
+    })
+}
+
 /// True while the game's map window is open.
 pub fn map_is_open(mem: &impl Mem, base: u32) -> bool {
     match find_map_menu(mem, base) {
@@ -84,6 +142,14 @@ impl FfxState {
 
     pub fn map_is_open(&self, mem: &impl Mem) -> bool {
         self.base != 0 && map_is_open(mem, self.base)
+    }
+
+    pub fn map_view(&self, mem: &impl Mem) -> Option<MapView> {
+        if self.base == 0 {
+            None
+        } else {
+            read_map_view(mem, self.base)
+        }
     }
 }
 
@@ -168,6 +234,45 @@ mod tests {
         push_menu(&mut m, b"menu    comwin  ", false, 0);
         assert_eq!(find_map_menu(&m, BASE), Some(map));
         assert!(map_is_open(&m, BASE));
+    }
+
+    /// Attach a view struct with the values logged on 2026-10-22.
+    fn attach_view(m: &mut FakeMem, menu: u32) -> u32 {
+        let v = m.alloc(0x80);
+        m.put_u32(menu + MENU_VIEW, v);
+        m.put_f32(v + VIEW_PAN_X, -239.0);
+        m.put_f32(v + VIEW_PAN_Y, -157.5);
+        m.put_u32(v + VIEW_BASE_X, 0xff00_ff11); // y = -256, x = -239
+        m.put_f32(v + VIEW_ZOOM, 3.0);
+        m.put_f32(v + VIEW_ZOOM_MIN, 3.0);
+        m.put_f32(v + VIEW_ZOOM_MAX, 12.0);
+        m.put_u32(BASE + UI_SIZE_RVA, (864u32 << 16) | 1536);
+        m.put_u32(BASE + UI_ORIGIN_RVA, 0);
+        v
+    }
+
+    #[test]
+    fn reads_the_live_view() {
+        let mut m = image();
+        let (_, menu) = push_menu(&mut m, NAME, false, 0);
+        let v = attach_view(&mut m, menu);
+        let view = read_map_view(&m, BASE).unwrap();
+        assert_eq!(view.pan, (-239.0, -157.5));
+        assert_eq!(view.base, (-239.0, -256.0));
+        assert_eq!(view.zoom, 3.0);
+        assert_eq!(view.ui_size, (1536.0, 864.0));
+        assert_eq!(view.visible_origin(), (0.0, 98.5));
+        // zoom outside its own limits: not a view
+        m.put_f32(v + VIEW_ZOOM, 12.5);
+        assert_eq!(read_map_view(&m, BASE), None);
+        m.put_f32(v + VIEW_ZOOM, 12.0);
+        assert!(read_map_view(&m, BASE).is_some());
+        // closed window, or no view pointer
+        m.put_u32(menu + MENU_STATE, STATE_CLOSED);
+        assert_eq!(read_map_view(&m, BASE), None);
+        m.put_u32(menu + MENU_STATE, 0);
+        m.put_u32(menu + MENU_VIEW, 0);
+        assert_eq!(read_map_view(&m, BASE), None);
     }
 
     #[test]

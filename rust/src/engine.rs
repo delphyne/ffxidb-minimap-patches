@@ -12,7 +12,7 @@ use crate::hookdll::{self, HookRoutines};
 use crate::host::{Diag, Host, Style};
 use crate::layout::Frame;
 use crate::mem::Mem;
-use crate::menu::FfxState;
+use crate::menu::{FfxState, MapView};
 use crate::msvc::SsoString;
 use crate::offsets::tex::*;
 use crate::offsets::tixml;
@@ -499,6 +499,11 @@ impl Host for RealHost<'_> {
     fn map_window_open(&mut self) -> bool {
         self.glue.ffx.init(&RealMem, module_base("FFXiMain.dll"));
         self.glue.ffx.map_is_open(&RealMem)
+    }
+
+    fn map_view(&mut self) -> Option<MapView> {
+        self.glue.ffx.init(&RealMem, module_base("FFXiMain.dll"));
+        self.glue.ffx.map_view(&RealMem)
     }
 
     fn diagnostic(&mut self, what: Diag, overlay: &Overlay) {

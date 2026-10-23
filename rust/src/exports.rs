@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::api::{ApiTable, API_VERSION};
 use crate::engine::{self, Glue, RealHost, RealMem};
-use crate::host::Host;
+use crate::host::{Diag, Host};
 use crate::msvc::read_tokens;
 use crate::overlay::Overlay;
 use crate::xml;
@@ -164,10 +164,15 @@ extern "system" fn render(this: u32) {
     with_state(this, (), |ov, host| ov.render(host));
 }
 
+/// The shim FreeLibrary's this DLL right after this returns, so everything
+/// that reaches outside the process state (the overlay element, the sprites,
+/// the watch log's file handle) is released here; nothing may keep a pointer
+/// into this DLL afterwards.
 extern "system" fn unload(this: u32) {
     with_state(this, (), |_, host| {
         host.delete_element();
         host.release_sprites();
+        host.diagnostic(Diag::WatchStop, &Overlay::default());
     });
 }
 

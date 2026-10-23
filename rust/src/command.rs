@@ -19,6 +19,8 @@ pub const MSG_BAD: &str = "FFXIDB: invalid value for that coords setting.";
 pub const MSG_HOOK_ON: &str = "FFXIDB: coords drawn by the cave (hook on).";
 pub const MSG_HOOK_OFF: &str = "FFXIDB: coords drawn by the engine (hook off).";
 pub const MSG_MEM_ARMED: &str = "FFXIDB: coords mem armed; open the map and wait.";
+pub const MSG_WATCH_ON: &str = "FFXIDB: coords watch on: open the map, pan, zoom, close it. Log: C:\\ffxidb_watch.txt. 'coords watch' again to stop.";
+pub const MSG_WATCH_OFF: &str = "FFXIDB: coords watch off.";
 pub const MSG_CAL1: &str = "FFXIDB: mapcal point 1 taken. Hover a second point (another cell corner or your marker) and run mapcal again.";
 pub const MSG_CAL_CLOSE: &str = "FFXIDB: mapcal points too close or reversed; use points at least one cell apart in both directions.";
 pub const MSG_CAL_RESET: &str = "FFXIDB: mapcal reset.";
@@ -116,11 +118,11 @@ impl Overlay {
                         }
                     } else {
                         match parse_uint(&arg) {
-                            Some(n) => {
+                            Some(n) if n > 0 => {
                                 self.mem_delay = n;
                                 host.print(MSG_MEM_ARMED);
                             }
-                            None => host.print(MSG_BAD),
+                            _ => host.print(MSG_BAD),
                         }
                     }
                 }
@@ -137,6 +139,16 @@ impl Overlay {
                 }
             }
             b"dumpimg" => host.diagnostic(Diag::DumpImg, &*self),
+            b"watch" => {
+                self.watch = !self.watch;
+                if self.watch {
+                    host.diagnostic(Diag::WatchStart, &*self);
+                    host.print(MSG_WATCH_ON);
+                } else {
+                    host.diagnostic(Diag::WatchStop, &*self);
+                    host.print(MSG_WATCH_OFF);
+                }
+            }
             _ => host.print(MSG_UNKNOWN),
         }
         true
@@ -332,6 +344,16 @@ mod tests {
         assert_eq!(h.printed.last().unwrap(), MSG_MEM_ARMED);
         o.handle_command(&mut h, &toks("co ptrs"));
         assert_eq!(h.printed.last().unwrap(), MSG_BAD);
+        o.handle_command(&mut h, &toks("co mem 0"));
+        assert_eq!(h.printed.last().unwrap(), MSG_BAD);
+        o.handle_command(&mut h, &toks("co watch"));
+        assert!(o.watch);
+        assert_eq!(h.diags.last().unwrap(), &Diag::WatchStart);
+        assert_eq!(h.printed.last().unwrap(), MSG_WATCH_ON);
+        o.handle_command(&mut h, &toks("co watch"));
+        assert!(!o.watch);
+        assert_eq!(h.diags.last().unwrap(), &Diag::WatchStop);
+        assert_eq!(h.printed.last().unwrap(), MSG_WATCH_OFF);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! frame, written against [`Host`] so it runs under test with a mock.
 
 use crate::art::SQUARE_INSETS;
-use crate::grid::{format_coords, map_px_from_screen};
+use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
 use crate::host::{Diag, Host, Style};
 use crate::layout::{frame_position, pointer_position, Insets};
 use crate::mapcal::Calibrator;
@@ -38,6 +38,8 @@ pub struct Overlay {
     pub pointer_mode: bool,
     /// `coords mem <frames>`: frames until a delayed memory dump; 0 = off.
     pub mem_delay: u32,
+    /// `coords watch`: diff the game's mapframe object every frame it exists.
+    pub watch: bool,
     pub last: Last,
 }
 
@@ -50,6 +52,7 @@ impl Default for Overlay {
             map_open: false,
             pointer_mode: false,
             mem_delay: 0,
+            watch: false,
             last: Last::default(),
         }
     }
@@ -91,6 +94,9 @@ impl Overlay {
     /// overlay is drawn from here in that case, since RenderImpl's tail will
     /// not run.
     pub fn map_gate(&mut self, host: &mut impl Host) -> bool {
+        if self.watch {
+            host.diagnostic(Diag::WatchTick, &*self);
+        }
         self.map_open = false;
         if self.coords.hide_on_map || self.coords.follow_on_map {
             self.map_open = host.map_window_open();
@@ -123,7 +129,25 @@ impl Overlay {
         self.last.map_pos = host.player_map_pos().unwrap_or((0.0, 0.0));
 
         let text = if self.pointer_mode {
-            match map_px_from_screen(host.mouse(), &self.coords.map_rect) {
+            // the game's live pan/zoom first; the user-calibrated rect only
+            // when the view cannot be read
+            let mouse = host.mouse();
+            let live = host.map_view();
+            let px = match live {
+                Some(view) => {
+                    let scale = host.ui_scale();
+                    match map_px_from_view(mouse, &view, scale) {
+                        Some(p) => Some(p),
+                        None => {
+                            // pointer outside the image: show nothing
+                            host.el_set_visible(false);
+                            return;
+                        }
+                    }
+                }
+                None => map_px_from_screen(mouse, &self.coords.map_rect),
+            };
+            match px {
                 Some((x, y)) => {
                     self.last.x = x;
                     self.last.y = y;
@@ -209,6 +233,7 @@ pub mod tests {
         pub styles: Vec<Style>,
         pub map_window_open: bool,
         pub map_window_queries: u32,
+        pub map_view: Option<crate::menu::MapView>,
         pub diags: Vec<Diag>,
     }
 
@@ -304,6 +329,9 @@ pub mod tests {
         fn map_window_open(&mut self) -> bool {
             self.map_window_queries += 1;
             self.map_window_open
+        }
+        fn map_view(&mut self) -> Option<crate::menu::MapView> {
+            self.map_view
         }
         fn diagnostic(&mut self, what: Diag, _overlay: &Overlay) {
             self.diags.push(what);
@@ -457,6 +485,42 @@ pub mod tests {
         o.render(&mut h);
         assert!(!o.pointer_mode);
         assert_eq!(h.text.as_deref(), Some("(300, 180) I-6"));
+    }
+
+    #[test]
+    fn pointer_mode_prefers_the_live_view_over_the_rect() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.ui_scale = 2.5;
+        o.coords.hide_on_map = false;
+        // a stale rect that would give a different answer
+        o.coords.map_rect = crate::settings::MapRect {
+            x: 100,
+            y: 50,
+            w: 1024,
+            h: 1024,
+        };
+        h.map_view = Some(crate::menu::MapView {
+            pan: (-239.0, -157.5),
+            base: (-239.0, -256.0),
+            zoom: 3.0,
+            ui_size: (1536.0, 864.0),
+        });
+        // two cells right of the left edge, in the first visible row
+        h.mouse = (480.0, 0.0);
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(64, 98) B-3"));
+        // pointer right of the image: nothing is shown
+        h.mouse = (3840.0, 0.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        // view unreadable: the rect is the fallback
+        h.map_view = None;
+        h.mouse = (700.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(300, 175) I-5"));
     }
 
     #[test]
