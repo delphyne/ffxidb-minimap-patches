@@ -1,6 +1,7 @@
-//! The `<Coords>` settings block: the values, their canonical names and
-//! order (which is also the order they are written to the file), parsing
-//! from text and formatting back to text.
+//! The patch's settings blocks (`<Coords>` and `<Track>`): the values, their
+//! canonical names and order (which is also the order they are written to
+//! the file), parsing from text and formatting back to text. [`Block`] is
+//! what the file reader/writer and the commands need from each.
 
 use crate::offsets::DEFAULT_FONT;
 use crate::parse::{fmt_hex8, ieq, parse_bool, parse_color, parse_sint, parse_uint};
@@ -147,19 +148,46 @@ impl Default for Coords {
 #[derive(Debug, PartialEq, Eq)]
 pub struct BadValue;
 
+/// A nested settings block: `<NAME><Key>value</Key>...</NAME>`.
+pub trait Block {
+    /// The element name (compared case-insensitively on load).
+    const NAME: &'static str;
+    /// Canonical key names in file order; the index is the key id.
+    const KEYS: &'static [&'static str];
+    fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue>;
+    fn format(&self, idx: usize) -> String;
+    /// A bare text child of the block itself (`<Coords>true</Coords>`, the
+    /// pre-block flat key). Ignored unless a block overrides it.
+    fn set_legacy_text(&mut self, _value: &[u8]) {}
+
+    /// Key id for a name (case-insensitive), or None.
+    fn key(name: &[u8]) -> Option<usize> {
+        Self::KEYS.iter().position(|k| ieq(name, k.as_bytes()))
+    }
+}
+
 impl Coords {
     /// Setting id for a name (case-insensitive), or None.
     pub fn find_key(name: &[u8]) -> Option<usize> {
-        KEYS.iter().position(|k| ieq(name, k.as_bytes()))
+        <Coords as Block>::key(name)
     }
 
     pub fn font_name(&self) -> &str {
         self.font.as_deref().unwrap_or(DEFAULT_FONT)
     }
+}
+
+impl Block for Coords {
+    const NAME: &'static str = "Coords";
+    const KEYS: &'static [&'static str] = &KEYS;
+
+    fn set_legacy_text(&mut self, value: &[u8]) {
+        let _ = self.set(K_ENABLED, value);
+    }
 
     /// Apply `value` to setting `idx`. Invalid values leave the setting as
     /// it was.
-    pub fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue> {
+    fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue> {
         match idx {
             K_ENABLED => self.enabled = parse_bool(value).ok_or(BadValue)?,
             K_FONT => {
@@ -198,7 +226,7 @@ impl Coords {
     }
 
     /// The setting as text: what the command shows and what the file holds.
-    pub fn format(&self, idx: usize) -> String {
+    fn format(&self, idx: usize) -> String {
         let b = |v: bool| if v { "true" } else { "false" }.to_string();
         match idx {
             K_ENABLED => b(self.enabled),
@@ -221,9 +249,119 @@ impl Coords {
     }
 }
 
+// ---------------------------------------------------------------------------
+// <Track>: the wide-scan tracking marker on the minimap
+
+pub const TRACK_KEYS: [&str; 3] = ["Enabled", "Color", "Size"];
+pub const T_ENABLED: usize = 0;
+pub const T_COLOR: usize = 1;
+pub const T_SIZE: usize = 2;
+
+/// Arm half-length limits, minimap units (the frame is 248 units across).
+pub const MIN_TRACK_SIZE: u32 = 2;
+pub const MAX_TRACK_SIZE: u32 = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    pub enabled: bool,
+    /// ARGB of the plus; its alpha is also the outline's.
+    pub color: u32,
+    /// Arm half-length in minimap units.
+    pub size: u32,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track {
+            enabled: false,
+            color: 0xffff_2020,
+            size: 8,
+        }
+    }
+}
+
+impl Track {
+    pub fn find_key(name: &[u8]) -> Option<usize> {
+        <Track as Block>::key(name)
+    }
+}
+
+impl Block for Track {
+    const NAME: &'static str = "Track";
+    const KEYS: &'static [&'static str] = &TRACK_KEYS;
+
+    fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue> {
+        match idx {
+            T_ENABLED => self.enabled = parse_bool(value).ok_or(BadValue)?,
+            T_COLOR => self.color = parse_color(value).ok_or(BadValue)?,
+            T_SIZE => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if !(MIN_TRACK_SIZE..=MAX_TRACK_SIZE).contains(&v) {
+                    return Err(BadValue);
+                }
+                self.size = v;
+            }
+            _ => return Err(BadValue),
+        }
+        Ok(())
+    }
+
+    fn format(&self, idx: usize) -> String {
+        match idx {
+            T_ENABLED => if self.enabled { "true" } else { "false" }.to_string(),
+            T_COLOR => fmt_hex8(self.color),
+            T_SIZE => self.size.to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_defaults_keys_and_round_trip() {
+        let t = Track::default();
+        assert_eq!(t.format(T_ENABLED), "false");
+        assert_eq!(t.format(T_COLOR), "#FFFF2020");
+        assert_eq!(t.format(T_SIZE), "8");
+        assert_eq!(<Track as Block>::NAME, "Track");
+        assert_eq!(Track::find_key(b"color"), Some(T_COLOR));
+        assert_eq!(Track::find_key(b"SIZE"), Some(T_SIZE));
+        assert_eq!(Track::find_key(b"font"), None);
+        let mut u = Track::default();
+        u.set(T_ENABLED, b"on").unwrap();
+        u.set(T_COLOR, b"80FF00").unwrap();
+        u.set(T_SIZE, b"12").unwrap();
+        assert_eq!(
+            u,
+            Track {
+                enabled: true,
+                color: 0xff80_ff00,
+                size: 12
+            }
+        );
+        let mut v = Track::default();
+        for i in 0..TRACK_KEYS.len() {
+            v.set(i, u.format(i).as_bytes()).unwrap();
+        }
+        assert_eq!(u, v);
+    }
+
+    #[test]
+    fn track_rejects_bad_values() {
+        let mut t = Track::default();
+        assert_eq!(t.set(T_SIZE, b"1"), Err(BadValue));
+        assert_eq!(t.set(T_SIZE, b"65"), Err(BadValue));
+        assert_eq!(t.set(T_SIZE, b"-8"), Err(BadValue));
+        assert_eq!(t.set(T_COLOR, b"red"), Err(BadValue));
+        assert_eq!(t.set(T_ENABLED, b"maybe"), Err(BadValue));
+        assert_eq!(t.set(7, b"1"), Err(BadValue));
+        assert_eq!(t, Track::default());
+        t.set_legacy_text(b"true");
+        assert_eq!(t, Track::default(), "no legacy form for this block");
+    }
 
     #[test]
     fn defaults_match_the_documented_file() {

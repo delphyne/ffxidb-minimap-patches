@@ -1,5 +1,5 @@
-//! `//ffxidb square|sq` and `//ffxidb coords|co ...`, reached from the stock
-//! dispatcher's unknown-command fallthrough. Returns whether the command was
+//! `//ffxidb square|sq`, `//ffxidb coords|co ...` and `//ffxidb track|tr
+//! ...`, reached from the stock dispatcher's unknown-command fallthrough. Returns whether the command was
 //! ours; the shim then takes the dispatcher's success exit or runs the stock
 //! "unknown subcommand" path.
 
@@ -8,7 +8,7 @@ use crate::host::{Diag, Host};
 use crate::mapcal::{Outcome, Sample};
 use crate::overlay::Overlay;
 use crate::parse::{ieq, parse_bool, parse_cell, parse_hex, parse_uint};
-use crate::settings::{Coords, KEYS};
+use crate::settings::{Block, Coords, Track, KEYS, TRACK_KEYS, T_ENABLED};
 
 /// Longest joined value accepted (the cave's buffer size, kept for parity).
 pub const MAX_VALUE_LEN: usize = 78;
@@ -26,6 +26,9 @@ pub const MSG_CAL_CLOSE: &str = "FFXIDB: mapcal points too close or reversed; us
 pub const MSG_CAL_RESET: &str = "FFXIDB: mapcal reset.";
 pub const MSG_CAL_BAD: &str = "FFXIDB: mapcal usage: 'coords mapcal' with the pointer on your own marker, or 'coords mapcal <L-N>' with it on the top-left corner of that grid cell.";
 pub const MSG_CAL_DONE: &str = "FFXIDB: mapcal done, map image rect (MapX MapY MapW MapH): ";
+pub const MSG_TRACK_HEADER: &str = "FFXIDB track (wide-scan marker):";
+pub const MSG_TRACK_UNKNOWN: &str = "FFXIDB: track usage: 'track' lists, 'track on|off' toggles, 'track <setting> [<value>]' with enabled, color, size; 'track debug'.";
+pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
 pub const MSG_NO_ART: &str = "FFXIDB: square frame art is not built into ffxidb_rs.dll (build it with FFXIDB_ART_DIR); the frame stays round.";
 
 /// Tokens after the setting name, joined with single spaces and capped.
@@ -55,6 +58,10 @@ impl Overlay {
             if on && !host.square_art_ready() {
                 host.print(MSG_NO_ART);
             }
+            return true;
+        }
+        if ieq(cmd, b"track") || ieq(cmd, b"tr") {
+            self.track_command(host, &tokens[1..]);
             return true;
         }
         if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
@@ -158,6 +165,43 @@ impl Overlay {
         host.print(&format!("  {}: {}", KEYS[idx], self.coords.format(idx)));
     }
 
+    fn show_track_line(&self, host: &mut impl Host, idx: usize) {
+        host.print(&format!("  {}: {}", TRACK_KEYS[idx], self.track.format(idx)));
+    }
+
+    /// `track [on|off | <setting> [<value>] | debug]`
+    fn track_command(&mut self, host: &mut impl Host, args: &[Vec<u8>]) {
+        let Some(name) = args.first() else {
+            host.print(MSG_TRACK_HEADER);
+            for i in 0..TRACK_KEYS.len() {
+                self.show_track_line(host, i);
+            }
+            return;
+        };
+        if let Some(on) = parse_bool(name) {
+            self.track.enabled = on;
+            host.save_settings();
+            self.show_track_line(host, T_ENABLED);
+            return;
+        }
+        if let Some(idx) = Track::find_key(name) {
+            if args.len() > 1 {
+                if self.track.set(idx, &join_value(&args[1..])).is_err() {
+                    host.print(MSG_TRACK_BAD);
+                    return;
+                }
+                host.save_settings();
+            }
+            self.show_track_line(host, idx);
+            return;
+        }
+        if ieq(name, b"debug") {
+            host.diagnostic(Diag::Track, &*self);
+            return;
+        }
+        host.print(MSG_TRACK_UNKNOWN);
+    }
+
     /// `coords mapcal [<L-N> | reset]`
     fn mapcal(&mut self, host: &mut impl Host, args: &[Vec<u8>]) {
         let map = if args.is_empty() {
@@ -238,6 +282,48 @@ mod tests {
             h.square,
             "the flag is still set; the texture choice falls back to round"
         );
+    }
+
+    #[test]
+    fn track_lists_toggles_sets_and_reports() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        assert!(o.handle_command(&mut h, &toks("track")));
+        assert_eq!(
+            h.printed,
+            vec![
+                MSG_TRACK_HEADER.to_string(),
+                "  Enabled: false".to_string(),
+                "  Color: #FFFF2020".to_string(),
+                "  Size: 8".to_string(),
+            ]
+        );
+        assert_eq!(h.saves, 0);
+        h.printed.clear();
+        assert!(o.handle_command(&mut h, &toks("tr on")));
+        assert!(o.track.enabled);
+        assert_eq!(h.printed, vec!["  Enabled: true"]);
+        assert_eq!(h.saves, 1);
+        assert!(o.handle_command(&mut h, &toks("TRACK off")));
+        assert!(!o.track.enabled);
+        o.handle_command(&mut h, &toks("tr enabled true"));
+        assert!(o.track.enabled);
+        h.printed.clear();
+        o.handle_command(&mut h, &toks("tr color #8000FF00"));
+        assert_eq!(o.track.color, 0x8000_ff00);
+        assert_eq!(h.printed, vec!["  Color: #8000FF00"]);
+        h.printed.clear();
+        o.handle_command(&mut h, &toks("tr size"));
+        assert_eq!(h.printed, vec!["  Size: 8"]);
+        let saves = h.saves;
+        o.handle_command(&mut h, &toks("tr size 99"));
+        assert_eq!(h.printed.last().unwrap(), MSG_TRACK_BAD);
+        assert_eq!(o.track.size, 8);
+        assert_eq!(h.saves, saves, "a rejected value is not saved");
+        o.handle_command(&mut h, &toks("tr bogus"));
+        assert_eq!(h.printed.last().unwrap(), MSG_TRACK_UNKNOWN);
+        o.handle_command(&mut h, &toks("tr debug"));
+        assert_eq!(h.diags.last().unwrap(), &Diag::Track);
     }
 
     #[test]

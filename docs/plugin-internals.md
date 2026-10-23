@@ -60,15 +60,18 @@ map loads (and textures/label are created) **before** settings are applied.
 |---|---|
 | `+0x00`/`+0x04` | minimap X / Y (screen): top-left of the frame quad |
 | `+0x08` | pixels-per-unit |
+| `+0x14` | texture u per map pixel: `1/512` (`0x3b000000`), set on map load |
+| `+0x18` | texture u per screen pixel: `(1/512 / zoom) * 0.5`; screen px per map px = `+0x14 / +0x18`. The dot placement (`1006e140`) puts map pixel `m` at `(+0x14 * m - +0xa8) / +0x18 + +0x1c` (same for y with `+0xac`, `+0x20`); the patch's tracking marker uses the same formula |
+| `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` (also listed below) |
 | `+0xa0`/`+0xa4` | frame width / height (units). `RenderImpl` stores `+0x08 * +0xa0` and `+0x08 * +0xa4` at `10070d04`/`10070d2c` and draws the ring/square frame quad from `(+0x00 - 0.5, +0x04 - 0.5)` to `(+0x00 + w - 0.5, +0x04 + h - 0.5)` at `10071246`, i.e. pixel rows `+0x04 .. +0x04 + h - 1`; `+0x1c`/`+0x20` = `+0x00 + w/2`, `+0x04 + h/2` |
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
 | `+0x94` | map-name text element |
-| `+0xa8`/`+0xac` | **player map coordinates** (used to center the map) |
+| `+0xa8`/`+0xac` | **player map coordinates in texture units** (map px × `+0x14`; RenderImpl stores them each frame and centres the map on them) |
 | `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006f1f0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |
 | `+0xc4` | **UI scale**: back-buffer pixels per UI unit (Windower's `uiscale`; 2.5 on the dev profile), set in `LoadMapForZone` as `[core+0x3164] / [core+0x316c]`; the map's pixels-per-unit at `+0x08` is `Scale * this`. Hook.dll text elements take their location and report their sizes in UI units and multiply by this factor when building vertices, so the cave divides every frame/pointer-derived pixel coordinate by it in `co_position`, and treats the `X`/`Y` offsets as UI units (like `FontSize`) by multiplying them up first (a location of 3481 px fed in raw landed at 8703, off screen). The stock hover label does not, so it drifts at any uiscale other than 1 |
-| `+0xd8` | the Direct3D-ish device wrapper (draws primitives) |
+| `+0xd8` | the Direct3D device wrapper (see "Device wrapper" below) |
 | `+0xdc` | circular mask sprite (11-dword struct) |
 | `+0x108` | ring frame sprite |
 | `+0x160`/`+0x18c`/`+0x1b8`/`+0x1e4` | dot sprites (res 104/105/106/103) |
@@ -88,9 +91,33 @@ the stock callers do no cleanup after it), `FUN_100677e0`
 `+0x38` create(factory, &decoder), decoder vtbl `+0x40` init(decoder, ptr,
 len), `+0x08` release(decoder), all stdcall.
 
-## Device (at `this+0xd8`) methods
+## Device wrapper (at `this+0xd8`)
 
-Called as `method(... args ..., device)` stdcall via `[vtable + idx]`:
+Stdcall methods with the device as the first stack argument: the stock code
+does `push args…; push eax (device); mov eax,[eax]; call [eax+slot]` and
+cleans nothing up afterwards (range-ring drawer `1006decc..1006df55`). The
+slots the stock minimap uses, with the Direct3D 8/9 meaning their arguments
+match:
+
+| slot | call | used as |
+|---|---|---|
+| `0xc8` | SetRenderState(dev, state, value) | RenderImpl's blend setup: `0x13` SRCBLEND=5, `0x14` DESTBLEND=6, `0x1b` ALPHABLENDENABLE, `0x07` ZENABLE=0 |
+| `0xf4` | SetTexture(dev, stage, texture) | `(0, 0)` to unbind |
+| `0xfc` | SetTextureStageState(dev, stage, type, value) | colour/alpha op and args: `(0,1,2)` COLOROP=SELECTARG1, `(0,2,0)` COLORARG1=DIFFUSE (2 = TEXTURE), `(0,4,2)` ALPHAOP, `(0,5,0)` ALPHAARG1 |
+| `0x120` | DrawPrimitiveUP(dev, type, count, vertices, stride) | 3 = line strip (rings), 2 = line list (target line), 5 = triangle strip (quads, dots), 4 = triangle list (patch marker) |
+| `0x130` | SetVertexShader/FVF(dev, fvf) | `0x44` XYZRHW\|DIFFUSE (20-byte vertices; rings, target line), `0x104` XYZRHW\|TEX1 (frame), `0x144` XYZRHW\|DIFFUSE\|TEX1 (dots), `0x344` +TEX2 (map quad) |
+
+Vertices are `x y z rhw` floats then the diffuse ARGB dword; the stock
+quads subtract 0.5 from x and y. The range-ring drawer (`1006ddb0`) is the
+reference for solid-colour drawing: the four stage states above, texture 0,
+FVF `0x44`, one DrawPrimitiveUP; the patch's tracking marker
+(`engine.rs` `draw_triangles`) repeats that sequence.
+
+## Text element methods (Hook.dll element vtable)
+
+The slots below are those of a Hook.dll **text element** (the overlay's
+`__FFXIDB_COORDS__`, the stock map label), called stdcall with the element
+as the first argument via `[vtable + idx]`:
 
 | idx | method | source |
 |---|---|---|
@@ -147,6 +174,45 @@ in the `POL1` section until the loader unpacks it), so these came from
 
 The LuaCore `menu_open` structure (`[[LuaCore+0x1ca420]+0x38]`, byte `+0x74`)
 is a different, heap-allocated object and carries no name.
+
+## Wide scan (FFXiMain, client of 2026-10-21)
+
+When the player tracks a wide-scan result, the server keeps sending packet
+0x0F5 (x, z, y floats, level, index, status) and the game's full-screen map
+draws a large plus at that position. The client keeps the tracked state in
+its game-state block, reached from a static pointer in FFXiMain's `.data`.
+Windower's LuaCore locates both for `windower.ffxi.wide_scan_get_tracking_info`
+with a byte signature (LuaCore.dll `.rdata` `0x193aa8`, name
+`WideScanTracking`), and the patch uses the same one
+(`offsets.rs` `widescan::TRACK_SIG`, `widescan.rs`):
+
+```
+A1 ????????  85 C0  74 2A  F7 80 <disp32> FF FF 00 00
+mov eax,[state]; test eax,eax; jz …; test dword [eax+disp], 0xffff
+```
+
+The match is the game's own "is tracking active?" routine (`FUN_0bdd94d0` in
+the 2026-10-22 dump at RVA `0xf94d0`; the pointer is `.data` RVA `0x4dfd98`,
+the block it points at was inside the image at RVA `0x4b2a84`, `disp` =
+`0x3aea8`). LuaCore computes `tracking = [imm32] + disp32 - 0x10`
+(decompiled `FUN_100889e0`); the patch does the same, scanning a copy of the
+live image once per process (the on-disk DLL is packed) and insisting on a
+unique match. The struct (LuaCore's field names; `widescan::Tracking`):
+
+| offset | field |
+|---|---|
+| `+0x00` | status, u32: 1 while a tracked position is live |
+| `+0x04` / `+0x08` / `+0x0c` | x, z (height), y floats — entity order, so a bare `{0, x, z, y}` record can be handed to the stock `FUN_10022620` transform (which reads only `+4`, `+8`, `+0xc` of an entity) |
+| `+0x10` | tracked entity index, u16; 0 = not tracking |
+| `+0x12` | level, u8; 0 until the first 0x0F5 arrives |
+| `+0x14` | tracking-mode flag (the client's own, set when a track request is pending) |
+
+The game draws its marker when `index != 0 && level != 0 && status == 1`
+(`FUN_0bdd94d0`); `Tracking::active` mirrors that. The client zeroes the
+struct and sets the index when it sends 0x0F5 (`FUN_0bdd93c0`) and zeroes the
+index on cancel (`FUN_0bdd9430`). The companion `WideScanEntities` signature
+(`A1????????85C0741A8B4C24048D14498D84D0`, same pointer, 24-byte entries) is
+the scan result list and is not used.
 
 ## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
 
@@ -274,6 +340,10 @@ with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
   `FUN_100761e0` (node part); a text temp with `FUN_100761e0`. TiXmlNode
   layout: `+0x14` type (1 element, 2 comment, 4 text), `+0x18` first child,
   `+0x20` value `std::string`, `+0x3c` next sibling.
+
+The patch also writes a second block, `<Track>` (`Enabled` false, `Color`
+`#FFFF2020`, `Size` 8), read and written by the same hooks (`xml.rs`
+`load_element` / `write_blocks`).
 
 Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,
 `BackgroundColor`, `Font`, `CoordX`, `CoordY`) are no longer read; a flat

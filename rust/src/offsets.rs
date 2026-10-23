@@ -8,11 +8,19 @@ pub mod this {
     pub const FRAME_LEFT: u32 = 0x000; // f32, screen px, top-left of the frame quad
     pub const FRAME_TOP: u32 = 0x004;
     pub const PPU: u32 = 0x008; // f32, pixels per unit (Scale * UI scale)
+    pub const MAP_U_PER_PX: u32 = 0x014; // f32, texture u per map px (1/512)
+    pub const MAP_U_PER_SCREEN_PX: u32 = 0x018; // f32, texture u per screen px (1/512 / zoom * 0.5)
+    pub const CENTER_X: u32 = 0x01c; // f32, minimap centre, screen px (FRAME_LEFT + w/2)
+    pub const CENTER_Y: u32 = 0x020;
+    pub const DIAMETER: u32 = 0x024; // f32, map diameter in units; clip radius = DIAMETER * PPU / 2
     pub const FRAME_W: u32 = 0x0a0; // f32, frame width in units
     pub const FRAME_H: u32 = 0x0a4;
+    pub const PLAYER_U: u32 = 0x0a8; // f32, player map px * MAP_U_PER_PX (set by RenderImpl)
+    pub const PLAYER_V: u32 = 0x0ac;
     pub const MOUSE_X: u32 = 0x0bc; // f32, last pointer position (MouseImpl)
     pub const MOUSE_Y: u32 = 0x0c0;
     pub const UI_SCALE: u32 = 0x0c4; // f32, back-buffer px per UI unit
+    pub const DEVICE: u32 = 0x0d8; // the Direct3D device wrapper (see `device`)
     pub const MASK_SPRITE: u32 = 0x0dc; // 11-dword sprite; dword 0 = texture
     pub const FRAME_SPRITE: u32 = 0x108;
     pub const TEX_FACTORY: u32 = 0x210; // POINTER to a holder {[0] factory, [8] device}
@@ -97,6 +105,47 @@ pub mod text {
     pub const CHAT_PRINT: u32 = 0x0c;
 }
 
+/// The device wrapper at `this + DEVICE`: stdcall methods with the device as
+/// the first stack argument (push args, push device, call; no caller cleanup
+/// in the stock code). Slots and the Direct3D constants the stock range-ring
+/// drawer (`1006ddb0`) passes to them.
+pub mod device {
+    pub const SET_TEXTURE: u32 = 0x0f4; // (dev, stage, texture)
+    pub const SET_STAGE_STATE: u32 = 0x0fc; // (dev, stage, D3DTSS_*, value)
+    pub const DRAW_PRIMITIVE_UP: u32 = 0x120; // (dev, D3DPT_*, primitive count, vertices, stride)
+    pub const SET_FVF: u32 = 0x130; // (dev, D3DFVF_*)
+
+    pub const FVF_XYZRHW_DIFFUSE: u32 = 0x44;
+    pub const VERTEX_STRIDE: u32 = 20; // x y z rhw (f32) + diffuse (u32)
+    pub const PT_TRIANGLELIST: u32 = 4;
+    pub const TSS_COLOROP: u32 = 1;
+    pub const TSS_COLORARG1: u32 = 2;
+    pub const TSS_ALPHAOP: u32 = 4;
+    pub const TSS_ALPHAARG1: u32 = 5;
+    pub const TOP_SELECTARG1: u32 = 2;
+    pub const TA_DIFFUSE: u32 = 0;
+}
+
+/// FFXiMain's wide-scan tracking state (docs/plugin-internals.md, "Wide scan").
+/// Found through the same byte signature Windower's LuaCore uses for its
+/// `wide_scan_get_tracking_info`: `mov eax,[state]; test eax,eax; jz; test
+/// dword [eax+disp],0xffff`, where `[state]` is the game-state block and
+/// `disp` the offset of the tracked index inside it. The struct starts
+/// `INDEX` bytes before that.
+pub mod widescan {
+    pub const TRACK_SIG: &str = "A1????????85C0742AF780";
+    pub const SIG_IMM: usize = 1; // imm32: address of the game-state pointer
+    pub const SIG_DISP: usize = 11; // disp32 of the `test`: game-state offset of INDEX
+    pub const STATUS: u32 = 0x00; // u32, 1 while a tracked position is live
+    pub const X: u32 = 0x04; // f32 world X
+    pub const Z: u32 = 0x08; // f32 world Z (height), as in an entity
+    pub const Y: u32 = 0x0c; // f32 world Y
+    pub const INDEX: u32 = 0x10; // u16 entity index, 0 = not tracking
+    pub const LEVEL: u32 = 0x12; // u8, 0 = no data yet
+    pub const STATUS_TRACKING: u32 = 1;
+    pub const SIZE: u32 = 0x18;
+}
+
 /// Texture factory / decoder vtables (stdcall, object first).
 pub mod tex {
     pub const FACTORY_CREATE_DECODER: u32 = 0x38; // (factory, &decoder)
@@ -145,6 +194,11 @@ pub const LUACORE_CTX_RVA: u32 = 0x1ca420;
 /// Visible-frame margins of the stock ring art (resource 101): the solid line
 /// spans rows/cols 19..228 of 248 -> 19/248 and 38/248.
 pub const ROUND_INSETS: [f32; 4] = [0.0766129, 0.1532258, 0.0766129, 0.1532258];
+
+/// Tracking marker: arm thickness as a fraction of the arm half-length, and
+/// the dark outline width, in minimap units (scaled by `PPU` like the dots).
+pub const PLUS_THICK_RATIO: f32 = 0.25;
+pub const PLUS_OUTLINE_UNITS: f32 = 1.0;
 
 /// Overlay constants.
 pub const OVERLAY_ELEMENT: &str = "__FFXIDB_COORDS__";

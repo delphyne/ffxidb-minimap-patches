@@ -1,13 +1,13 @@
-//! The `<Coords>` block in `settings/FFXIDB.xml`.
+//! The patch's blocks (`<Coords>`, `<Track>`) in `settings/FFXIDB.xml`.
 //!
 //! The stock settings tree is flat and its section loader keeps only elements
 //! whose first child is a text node, so a nested block is skipped. The shim
 //! hooks the loader and offers every child element of a section to
-//! [`load_element`]; `<Coords>` is consumed here, everything else goes back
-//! to the stock path. On save, the stock full rewrite deletes every child of
-//! `<settings>` and recreates `<global>`; the shim calls [`write_coords_block`]
-//! right after, through an [`XmlSink`] that the target implements with the
-//! plugin's own TinyXML.
+//! [`load_element`]; the patch's blocks are consumed here, everything else
+//! goes back to the stock path. On save, the stock full rewrite deletes every
+//! child of `<settings>` and recreates `<global>`; the shim calls
+//! [`write_blocks`] right after, through an [`XmlSink`] that the target
+//! implements with the plugin's own TinyXML.
 //!
 //! Reading is plain pointer-walking over TinyXML's node layout, so it is
 //! tested against a fabricated tree.
@@ -16,7 +16,7 @@ use crate::mem::Mem;
 use crate::msvc::read_string;
 use crate::offsets::tixml::*;
 use crate::parse::ieq;
-use crate::settings::{Coords, KEYS, K_ENABLED};
+use crate::settings::{Block, Coords, Track};
 
 /// Upper bound on children visited, so a corrupt tree cannot hang the load.
 const MAX_CHILDREN: usize = 256;
@@ -26,13 +26,13 @@ pub fn node_value(mem: &impl Mem, node: u32) -> Vec<u8> {
     read_string(mem, node + VALUE)
 }
 
-/// If `elem` is a `<Coords>` element, apply its children to `coords` and
+/// If `elem` is the block's element, apply its children to `block` and
 /// return true (consumed). Each child element whose name is a known setting
 /// is applied with its text child's value (an empty value when it has none);
-/// a bare text child (the old flat `<Coords>true</Coords>`) is read as
-/// `Enabled`. Invalid values are ignored.
-pub fn load_element(mem: &impl Mem, elem: u32, coords: &mut Coords) -> bool {
-    if !ieq(&node_value(mem, elem), b"Coords") {
+/// a bare text child goes to [`Block::set_legacy_text`]. Invalid values are
+/// ignored.
+pub fn load_block<B: Block>(mem: &impl Mem, elem: u32, block: &mut B) -> bool {
+    if !ieq(&node_value(mem, elem), B::NAME.as_bytes()) {
         return false;
     }
     let mut child = mem.u32(elem + FIRST_CHILD);
@@ -41,18 +41,16 @@ pub fn load_element(mem: &impl Mem, elem: u32, coords: &mut Coords) -> bool {
             break;
         }
         match mem.u32(child + TYPE) {
-            T_TEXT => {
-                let _ = coords.set(K_ENABLED, &node_value(mem, child));
-            }
+            T_TEXT => block.set_legacy_text(&node_value(mem, child)),
             T_ELEMENT => {
-                if let Some(idx) = Coords::find_key(&node_value(mem, child)) {
+                if let Some(idx) = B::key(&node_value(mem, child)) {
                     let first = mem.u32(child + FIRST_CHILD);
                     let value = if first != 0 && mem.u32(first + TYPE) == T_TEXT {
                         node_value(mem, first)
                     } else {
                         Vec::new()
                     };
-                    let _ = coords.set(idx, &value);
+                    let _ = block.set(idx, &value);
                 }
             }
             _ => {}
@@ -60,6 +58,11 @@ pub fn load_element(mem: &impl Mem, elem: u32, coords: &mut Coords) -> bool {
         child = mem.u32(child + NEXT_SIBLING);
     }
     true
+}
+
+/// Offer a section child to every block; true when one consumed it.
+pub fn load_element(mem: &impl Mem, elem: u32, coords: &mut Coords, track: &mut Track) -> bool {
+    load_block(mem, elem, coords) || load_block(mem, elem, track)
 }
 
 /// Where the block is written. Handles are TinyXML node pointers on the
@@ -71,19 +74,26 @@ pub trait XmlSink {
     fn add_text(&mut self, parent: u32, text: &str);
 }
 
-/// Append `<Coords>` with every setting, in [`KEYS`] order, under `parent`.
-pub fn write_coords_block(sink: &mut impl XmlSink, parent: u32, coords: &Coords) {
-    let block = sink.add_element(parent, "Coords");
-    for (i, key) in KEYS.iter().enumerate() {
-        let e = sink.add_element(block, key);
-        sink.add_text(e, &coords.format(i));
+/// Append the block with every setting, in key order, under `parent`.
+pub fn write_block<B: Block>(sink: &mut impl XmlSink, parent: u32, block: &B) {
+    let b = sink.add_element(parent, B::NAME);
+    for (i, key) in B::KEYS.iter().enumerate() {
+        let e = sink.add_element(b, key);
+        sink.add_text(e, &block.format(i));
     }
+}
+
+/// Append every block of the patch under `parent` (`<global>`).
+pub fn write_blocks(sink: &mut impl XmlSink, parent: u32, coords: &Coords, track: &Track) {
+    write_block(sink, parent, coords);
+    write_block(sink, parent, track);
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::mem::FakeMem;
+    use crate::settings::{KEYS, K_ENABLED};
 
     /// Builds TinyXML-shaped nodes in a FakeMem.
     pub struct TreeBuilder {
@@ -190,7 +200,9 @@ pub mod tests {
         b.append(coords, empty);
 
         let mut c = Coords::default();
-        assert!(load_element(&b.mem, coords, &mut c));
+        let mut t = Track::default();
+        assert!(load_element(&b.mem, coords, &mut c, &mut t));
+        assert_eq!(t, Track::default());
         assert!(c.enabled);
         assert_eq!(c.font_size, 18);
         assert_eq!(c.bg_color, 0x80102030);
@@ -210,8 +222,10 @@ pub mod tests {
         let t = b.text("true");
         b.append(x, t);
         let mut c = Coords::default();
-        assert!(!load_element(&b.mem, x, &mut c));
+        let mut t = Track::default();
+        assert!(!load_element(&b.mem, x, &mut c, &mut t));
         assert_eq!(c, Coords::default());
+        assert_eq!(t, Track::default());
     }
 
     #[test]
@@ -221,8 +235,32 @@ pub mod tests {
         let t = b.text("true");
         b.append(coords, t);
         let mut c = Coords::default();
-        assert!(load_element(&b.mem, coords, &mut c));
+        assert!(load_block(&b.mem, coords, &mut c));
         assert!(c.enabled);
+    }
+
+    #[test]
+    fn track_block_loads_and_has_no_legacy_form() {
+        let mut b = TreeBuilder::new();
+        let track = b.element("track");
+        b.leaf(track, "Enabled", "true");
+        b.leaf(track, "Color", "#80FFFF00");
+        b.leaf(track, "Size", "12");
+        b.leaf(track, "Font", "Arial"); // not this block's key
+        let bare = b.text("true");
+        b.append(track, bare);
+        let mut c = Coords::default();
+        let mut t = Track::default();
+        assert!(load_element(&b.mem, track, &mut c, &mut t));
+        assert_eq!(
+            t,
+            Track {
+                enabled: true,
+                color: 0x80ff_ff00,
+                size: 12
+            }
+        );
+        assert_eq!(c, Coords::default());
     }
 
     #[test]
@@ -236,7 +274,7 @@ pub mod tests {
         b.append(e, cm);
         b.append(coords, e);
         let mut c = Coords::default();
-        assert!(load_element(&b.mem, coords, &mut c));
+        assert!(load_block(&b.mem, coords, &mut c));
         assert!(!c.enabled);
     }
 
@@ -252,12 +290,19 @@ pub mod tests {
         saved.set(13, b"900").unwrap();
         saved.set(14, b"901").unwrap();
 
+        let mut saved_track = Track::default();
+        saved_track.set(0, b"true").unwrap();
+        saved_track.set(2, b"20").unwrap();
+
         let mut b = TreeBuilder::new();
         let global = b.element("global");
-        write_coords_block(&mut b, global, &saved);
+        write_blocks(&mut b, global, &saved, &saved_track);
 
         let block = b.mem.u32(global + FIRST_CHILD);
         assert_eq!(node_value(&b.mem, block), b"Coords");
+        let track_block = b.mem.u32(block + NEXT_SIBLING);
+        assert_eq!(node_value(&b.mem, track_block), b"Track");
+        assert_eq!(b.mem.u32(track_block + NEXT_SIBLING), 0);
         // every key present, in order, each with exactly one text child
         let mut child = b.mem.u32(block + FIRST_CHILD);
         for key in KEYS {
@@ -275,7 +320,11 @@ pub mod tests {
         assert_eq!(child, 0);
 
         let mut loaded = Coords::default();
-        assert!(load_element(&b.mem, block, &mut loaded));
+        let mut loaded_track = Track::default();
+        assert!(load_element(&b.mem, block, &mut loaded, &mut loaded_track));
         assert_eq!(loaded, saved);
+        assert_eq!(loaded_track, Track::default(), "the Coords block touches nothing else");
+        assert!(load_element(&b.mem, track_block, &mut loaded, &mut loaded_track));
+        assert_eq!(loaded_track, saved_track);
     }
 }

@@ -11,7 +11,7 @@ every hook to it. All feature logic is Rust and unit-tested on the host; the
 assembly only moves registers. [docs/architecture.md](docs/architecture.md)
 draws the line.
 
-Current features (both **off by default** — a patched plugin looks stock until
+Current features (all **off by default** — a patched plugin looks stock until
 enabled):
 
 - **Square minimap mode** — `//ffxidb square`. Complete.
@@ -31,6 +31,17 @@ enabled):
   zoomed, so the numbers are only right in the view that was calibrated;
   reading the live view from the game is the next step (HANDOFF-coords.md,
   "NEXT: pointer coordinates").
+- **Wide-scan tracking marker** — `//ffxidb track on`. While a wide-scan
+  target is being tracked (the game's full-screen map shows a large plus on
+  it), the same plus is drawn on the minimap at the target's position; when
+  the target is outside the minimap's view the plus is pinned to the frame
+  edge in the target's direction (circle or square to match the frame).
+  `//ffxidb track` lists its settings (`enabled`, `color`, `size`),
+  `//ffxidb track <setting> <value>` sets one; they persist as a `<Track>`
+  block in `settings/FFXIDB.xml`. The game's tracking state is found with the
+  byte signature Windower's LuaCore uses, so it follows client updates
+  (docs/plugin-internals.md "Wide scan"). **Built 2026-10-22, not yet run in
+  game**; `//ffxidb track debug` prints what it resolved and drew.
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
@@ -57,6 +68,7 @@ docs/
 rust/                 ffxidb_rs.dll: every feature, parser and layout rule
   src/api.rs          the slot table the shim calls (checked against patch/rs_api.inc)
   src/overlay.rs, command.rs, layout.rs, ...   host-independent logic + tests
+  src/widescan.rs, sig.rs, marker.rs           the tracking marker: state, signature, geometry
   src/engine.rs       the only code that dereferences game memory
 patch/
   cave.asm            the shim (NASM): loader + hook stubs, no logic

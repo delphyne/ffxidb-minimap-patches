@@ -7,6 +7,22 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-22, late: wide-scan tracking marker added, not yet run in game.**
+Separate feature (`//ffxidb track`, `<Track>` block, `rust/src/widescan.rs`,
+`sig.rs`, `marker.rs`), reusing the `render` slot — no new hook, API version
+unchanged, so only `ffxidb_rs.dll` and the help text in the patched DLL
+changed. The game's tracking struct is found with LuaCore's own byte
+signature (`A1????????85C0742AF780`, decoded like LuaCore: `[imm32] +
+disp32 - 0x10`), the target is placed with the stock entity transform fed a
+bare position record, and the plus is drawn through the device wrapper with
+the range-ring drawer's state sequence (plugin-internals.md "Wide scan",
+"Device"). First in-game check: `//ffxidb track on`, track something with
+wide scan, then `//ffxidb track debug` (resolved addresses, struct, marker
+position). Unverified assumptions: the device slots take the device as a
+stdcall stack argument (as the ring drawer's disassembly shows), and the
+tracking struct's floats are in entity order (x, z, y), as LuaCore labels
+them.
+
 **2026-10-22, night: the map view state is found.** `//unload` + `//load`
 with a rebuilt Rust DLL works in game (free-on-unload verified, no crash).
 `coords watch` ran through open / pan / pan back / zoom in / zoom out /

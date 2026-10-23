@@ -4,6 +4,8 @@
 //! one thing the old assembly did through a vtable or a raw field.
 
 use crate::layout::Frame;
+use crate::marker::{ColorVertex, Minimap};
+use crate::widescan::Tracking;
 
 /// Appearance of the overlay element (pushed with `el_apply_style`).
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +41,8 @@ pub enum Diag {
     WatchTick,
     /// `coords watch` off: summarise and close the log.
     WatchStop,
+    /// `track debug`: the wide-scan addresses, the raw struct, the marker.
+    Track,
 }
 
 pub trait Host {
@@ -55,6 +59,21 @@ pub trait Host {
     /// The player's map-space position (map pixels), when there is a player
     /// entity.
     fn player_map_pos(&self) -> Option<(f32, f32)>;
+    /// A world position (entity order: x, z, y) in map pixels through the
+    /// stock transform; None when no map record covers it.
+    fn map_pos_of_world(&self, world: [f32; 3]) -> Option<(f32, f32)>;
+    /// The minimap's view this frame (centre, scale, clip radius).
+    fn minimap(&self) -> Minimap;
+
+    // --- drawing on the minimap --------------------------------------------
+    /// Draw a solid-colour triangle list (3 vertices per triangle) in screen
+    /// px on top of what RenderImpl drew.
+    fn draw_triangles(&mut self, verts: &[ColorVertex]);
+
+    // --- the game's wide-scan tracking state -------------------------------
+    /// The tracking struct, or None when it cannot be found (client build
+    /// not matched) or there is no game state yet.
+    fn widescan_tracking(&mut self) -> Option<Tracking>;
 
     // --- settings tree and file -------------------------------------------
     fn settings_get_bool(&self, key: &str) -> bool;

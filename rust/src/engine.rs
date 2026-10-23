@@ -11,17 +11,19 @@ use crate::art;
 use crate::hookdll::{self, HookRoutines};
 use crate::host::{Diag, Host, Style};
 use crate::layout::Frame;
+use crate::marker::{ColorVertex, Minimap};
 use crate::mem::Mem;
 use crate::menu::{FfxState, MapView};
 use crate::msvc::SsoString;
 use crate::offsets::tex::*;
-use crate::offsets::tixml;
+use crate::offsets::{device, tixml};
 use crate::offsets::{
     core, rva, text, this as fld, FALLBACK_FONT, FONT_WEIGHT_NORMAL, OVERLAY_ELEMENT,
 };
 use crate::overlay::Overlay;
-use crate::winapi::module_base;
-use crate::xml::{write_coords_block, XmlSink};
+use crate::widescan::{Tracking, WsState};
+use crate::winapi::{image_size, module_base, query};
+use crate::xml::{write_blocks, XmlSink};
 use crate::{api, debug};
 
 // ---------------------------------------------------------------------------
@@ -100,6 +102,7 @@ type ToElementFn = unsafe extern "thiscall" fn(node: u32) -> u32;
 type Std1 = unsafe extern "system" fn(u32) -> u32;
 type Std2 = unsafe extern "system" fn(u32, u32) -> u32;
 type Std3 = unsafe extern "system" fn(u32, u32, u32) -> u32;
+type Std4 = unsafe extern "system" fn(u32, u32, u32, u32) -> u32;
 type Std5 = unsafe extern "system" fn(u32, u32, u32, u32, u32) -> u32;
 type StdF1 = unsafe extern "system" fn(u32, f32) -> u32;
 type StdF2 = unsafe extern "system" fn(u32, f32, f32) -> u32;
@@ -123,6 +126,8 @@ pub struct Glue {
     pub sprites: Box<[[u32; SPRITE_DWORDS]; 2]>,
     pub sprites_ok: bool,
     pub ffx: FfxState,
+    /// FFXiMain's wide-scan tracking state (resolved once by signature).
+    pub ws: WsState,
     /// `SetFont(el, 2, names)` keeps pointing at these, so they are stable too.
     font_buf: Box<[u8; 64]>,
     font_list: Box<[u32; 4]>,
@@ -139,6 +144,7 @@ impl Default for Glue {
             sprites: Box::new([[0; SPRITE_DWORDS]; 2]),
             sprites_ok: false,
             ffx: FfxState::default(),
+            ws: WsState::default(),
             font_buf: Box::new([0; 64]),
             font_list: Box::new([0; 4]),
         }
@@ -293,12 +299,51 @@ impl<'a> RealHost<'a> {
 
     // --- settings file -----------------------------------------------------
 
-    /// Append the `<Coords>` block under `global` with the plugin's TinyXML.
-    pub fn save_block(&mut self, global: u32, coords: &crate::settings::Coords) {
+    /// Append the patch's blocks under `global` with the plugin's TinyXML.
+    pub fn save_blocks(
+        &mut self,
+        global: u32,
+        coords: &crate::settings::Coords,
+        track: &crate::settings::Track,
+    ) {
         let mut sink = RealXml { base: self.base };
-        write_coords_block(&mut sink, global, coords);
+        write_blocks(&mut sink, global, coords, track);
     }
 }
+
+/// A copy of a loaded module's image, RVA-indexed, with zeros where a page is
+/// not readable (what `coords dumpimg` writes to disk). FFXiMain is packed on
+/// disk, so its code can only be searched in memory.
+pub fn image_copy(img: u32) -> Vec<u8> {
+    let size = image_size(img);
+    if img == 0 || size == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; size as usize];
+    let end = img + size;
+    let mut a = img;
+    while a < end {
+        let Some(r) = query(a) else { break };
+        let stop = r.end.min(end);
+        if r.readable {
+            RealMem.read(a, &mut out[(a - img) as usize..(stop - img) as usize]);
+        }
+        a = stop;
+    }
+    out
+}
+
+/// One XYZRHW + diffuse vertex as `FVF_XYZRHW_DIFFUSE` lays it out.
+#[repr(C)]
+struct RhwVertex {
+    x: f32,
+    y: f32,
+    z: f32,
+    rhw: f32,
+    color: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<RhwVertex>() == device::VERTEX_STRIDE as usize);
 
 /// Decode one PNG into `dest` through the plugin's texture factory: create a
 /// decoder, feed it the bytes, build the sprite, release the decoder, store.
@@ -400,6 +445,87 @@ impl Host for RealHost<'_> {
             at!(MapCoordsFn, self.base + rva::MAP_COORDS)(c + core::MAP_DATA, &mut out, entity)
         };
         Some((out[0], out[1]))
+    }
+
+    fn map_pos_of_world(&self, world: [f32; 3]) -> Option<(f32, f32)> {
+        // The stock transform reads only the position floats of an entity
+        // (+4 x, +8 z, +0xc y), so a bare record with those fields serves.
+        let c = self.core();
+        if c == 0 || rd32(c + core::MAP_DATA + 0x0c) == 0 {
+            return None;
+        }
+        let fake: [u32; 4] = [0, world[0].to_bits(), world[1].to_bits(), world[2].to_bits()];
+        let mut out = [0f32; 2];
+        unsafe {
+            at!(MapCoordsFn, self.base + rva::MAP_COORDS)(
+                c + core::MAP_DATA,
+                &mut out,
+                fake.as_ptr() as u32,
+            )
+        };
+        // the stock routine answers (0, 0) when no map record covers the
+        // position (another floor, no map); that is never a real position
+        if out[0] == 0.0 && out[1] == 0.0 {
+            return None;
+        }
+        Some((out[0], out[1]))
+    }
+
+    fn minimap(&self) -> Minimap {
+        Minimap {
+            center: (rdf(self.this + fld::CENTER_X), rdf(self.this + fld::CENTER_Y)),
+            u_per_map_px: rdf(self.this + fld::MAP_U_PER_PX),
+            u_per_screen_px: rdf(self.this + fld::MAP_U_PER_SCREEN_PX),
+            player_uv: (rdf(self.this + fld::PLAYER_U), rdf(self.this + fld::PLAYER_V)),
+            radius_px: rdf(self.this + fld::DIAMETER) * rdf(self.this + fld::PPU) * 0.5,
+        }
+    }
+
+    fn draw_triangles(&mut self, verts: &[ColorVertex]) {
+        // The state and call sequence of the stock range-ring drawer
+        // (`1006ddb0`): diffuse colour and alpha from the vertex, no texture,
+        // XYZRHW|DIFFUSE vertices with the half-pixel offset the stock quads
+        // use. RenderImpl re-sets every state it needs at the start of the
+        // next frame, and Hook.dll's text draw (which follows) sets its own.
+        let dev = rd32(self.this + fld::DEVICE);
+        if dev == 0 || verts.len() < 3 {
+            return;
+        }
+        let buf: Vec<RhwVertex> = verts
+            .iter()
+            .map(|v| RhwVertex {
+                x: v.x - 0.5,
+                y: v.y - 0.5,
+                z: 0.0,
+                rhw: 1.0,
+                color: v.color,
+            })
+            .collect();
+        unsafe {
+            let stage = at!(Std4, vslot(dev, device::SET_STAGE_STATE));
+            stage(dev, 0, device::TSS_COLOROP, device::TOP_SELECTARG1);
+            stage(dev, 0, device::TSS_COLORARG1, device::TA_DIFFUSE);
+            stage(dev, 0, device::TSS_ALPHAOP, device::TOP_SELECTARG1);
+            stage(dev, 0, device::TSS_ALPHAARG1, device::TA_DIFFUSE);
+            at!(Std3, vslot(dev, device::SET_TEXTURE))(dev, 0, 0);
+            at!(Std2, vslot(dev, device::SET_FVF))(dev, device::FVF_XYZRHW_DIFFUSE);
+            at!(Std5, vslot(dev, device::DRAW_PRIMITIVE_UP))(
+                dev,
+                device::PT_TRIANGLELIST,
+                (buf.len() / 3) as u32,
+                buf.as_ptr() as u32,
+                device::VERTEX_STRIDE,
+            );
+        }
+    }
+
+    fn widescan_tracking(&mut self) -> Option<Tracking> {
+        let img = module_base("FFXiMain.dll");
+        if img == 0 {
+            return None;
+        }
+        self.glue.ws.init(|| image_copy(img));
+        self.glue.ws.tracking(&RealMem)
     }
 
     fn settings_get_bool(&self, key: &str) -> bool {

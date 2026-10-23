@@ -1,4 +1,5 @@
-//! Reverse-engineering aids behind `//ffxidb coords debug|mem|find|ptrs|dumpimg`.
+//! Reverse-engineering aids behind `//ffxidb coords debug|mem|find|ptrs|dumpimg`
+//! and `//ffxidb track debug`.
 //! Nothing here is needed for the features; it is kept because finding the
 //! game's map view state (HANDOFF-coords.md) still needs it. Output format
 //! follows the assembly version: hex dwords, floats as raw IEEE bits.
@@ -27,7 +28,55 @@ pub fn run(host: &mut RealHost, what: Diag, ov: &Overlay) {
         Diag::WatchStart => watch::start(host),
         Diag::WatchTick => watch::tick(host),
         Diag::WatchStop => watch::stop(host),
+        Diag::Track => track(host, ov),
     }
+}
+
+/// `track debug`: where the wide-scan state was found, what it holds, and
+/// what the marker made of it last frame.
+fn track(host: &mut RealHost, ov: &Overlay) {
+    let img = module_base("FFXiMain.dll");
+    let ws = host.glue.ws;
+    let (ptr, off) = ws.addrs.map_or((0, 0), |a| (a.state_ptr, a.offset));
+    let state = if ptr != 0 && readable(ptr, 4) { rd32(ptr) } else { 0 };
+    host.print(&format!(
+        "tr dbg: ffximain checked stateptr off state: {}",
+        line(&[img, ws.checked as u32, ptr, off, state])
+    ));
+    if state != 0 && readable(state + off, crate::offsets::widescan::SIZE) {
+        let t = state + off;
+        let v: Vec<u32> = (0..6).map(|i| rd32(t + i * 4)).collect();
+        host.print(&format!("tr dbg: struct status x z y idx/lvl +14: {}", line(&v)));
+    }
+    let m = &ov.marker;
+    let (mx, my) = m.map.unwrap_or((f32::NAN, f32::NAN));
+    host.print(&format!(
+        "tr dbg: on active map sx sy pinned drawn: {}",
+        line(&[
+            ov.track.enabled as u32,
+            m.tracking.map_or(0, |t| t.active() as u32),
+            mx.to_bits(),
+            my.to_bits(),
+            m.screen.0.to_bits(),
+            m.screen.1.to_bits(),
+            m.pinned as u32,
+            m.drawn as u32,
+        ])
+    ));
+    let mm = host.minimap();
+    host.print(&format!(
+        "tr dbg: cx cy u/px u/spx pu pv radius ppu: {}",
+        line(&[
+            mm.center.0.to_bits(),
+            mm.center.1.to_bits(),
+            mm.u_per_map_px.to_bits(),
+            mm.u_per_screen_px.to_bits(),
+            mm.player_uv.0.to_bits(),
+            mm.player_uv.1.to_bits(),
+            mm.radius_px.to_bits(),
+            rd32(host.this + fld::PPU),
+        ])
+    ));
 }
 
 fn hx(v: u32) -> String {

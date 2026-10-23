@@ -68,8 +68,11 @@ A `cdylib` for `i686-pc-windows-gnu` with no dependencies. Two halves:
 | `msvc` | MSVC `std::string` / token vector layouts | SSO and heap strings, corrupt lengths |
 | `menu` | FFXiMain guard bytes and the menu-list walk | guard relocation, dead nodes, closed state, cyclic lists |
 | `hookdll` | Hook.dll base recovery and version guard | match / mismatch |
-| `overlay` | the per-frame logic and the map gate | every mode against a mock host |
-| `command` | `//ffxidb square`, `//ffxidb coords …` | every subcommand against a mock host |
+| `sig` | Windower-style byte signatures (`A1????????85C0`) over an image copy | wildcards, uniqueness, boundaries |
+| `widescan` | FFXiMain's wide-scan tracking struct: signature -> addresses -> values | the real match bytes, the game's "active" rule |
+| `marker` | the tracking plus: stock dot placement, edge pinning (circle/square), triangles | scale/centre, pinning directions, no double-covered pixels |
+| `overlay` | the per-frame logic, the marker and the map gate | every mode against a mock host |
+| `command` | `//ffxidb square`, `//ffxidb coords …`, `//ffxidb track …` | every subcommand against a mock host |
 | `api` | the slot table | **matches `patch/rs_api.inc`** |
 
 These never touch a raw pointer. Game memory is reached through two traits:
@@ -82,7 +85,7 @@ core and FFXiMain; `MockHost` in tests).
 | module | holds |
 |---|---|
 | `offsets` | every reverse-engineered number, restated from docs/plugin-internals.md |
-| `engine` | `RealHost`: the plugin object's fields, stock FFXIDB routines by RVA (thiscall), Hook.dll's element (stdcall vtable + its update/draw routines), the chat service, the texture factory, TinyXML through the stock constructors |
+| `engine` | `RealHost`: the plugin object's fields, stock FFXIDB routines by RVA (thiscall), Hook.dll's element (stdcall vtable + its update/draw routines), the device wrapper (solid triangles), the chat service, the texture factory, TinyXML through the stock constructors, FFXiMain's image for the signature scan |
 | `debug` | the reverse-engineering aids (`coords debug|mem|find|ptrs|dumpimg`) |
 | `winapi` | hand-declared kernel32 imports |
 | `exports` | `ffxidb_rs_api` and the slots; the state lock; `catch_unwind` at every boundary |

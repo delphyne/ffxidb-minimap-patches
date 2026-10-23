@@ -90,6 +90,11 @@ Launch, and enable features from the Windower console:
   `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`,
   `followonmap`, `mapx`, `mapy`, `mapw`, `maph`. The stock `//ffxidb` help
   lists both commands.
+- `//ffxidb track` (or `tr`) — show the wide-scan tracking marker settings;
+  `//ffxidb track on|off` enables or disables it, `//ffxidb track <setting>
+  <value>` sets `enabled`, `color` (`#AARRGGBB`) or `size` (arm half-length
+  in minimap units, 2–64). `//ffxidb track debug` prints the resolved game
+  addresses and the last frame's marker position.
 - `//ffxidb coords mapcal [<L-N>|reset]` — with the game's full-screen map
   open, calibrates where the map image sits on screen so the pointer
   overlay can report the map pixel and grid cell under the mouse. Run it

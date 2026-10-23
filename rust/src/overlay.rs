@@ -1,13 +1,18 @@
-//! The coordinate overlay and the game-map gate: everything that happens per
-//! frame, written against [`Host`] so it runs under test with a mock.
+//! The coordinate overlay, the wide-scan tracking marker and the game-map
+//! gate: everything that happens per frame, written against [`Host`] so it
+//! runs under test with a mock.
 
 use crate::art::SQUARE_INSETS;
 use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
 use crate::host::{Diag, Host, Style};
-use crate::layout::{frame_position, pointer_position, Insets};
+use crate::layout::{effective_scale, frame_position, pointer_position, Insets};
 use crate::mapcal::Calibrator;
-use crate::offsets::{BG_BORDER_PX, POINTER_GAP_PX, ROUND_INSETS};
-use crate::settings::Coords;
+use crate::marker::{pin, plus_with_outline};
+use crate::offsets::{
+    BG_BORDER_PX, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_GAP_PX, ROUND_INSETS,
+};
+use crate::settings::{Coords, Track};
+use crate::widescan::Tracking;
 
 pub const UNCALIBRATED_TEXT: &str = "coords: run mapcal";
 
@@ -25,9 +30,25 @@ pub struct Last {
     pub box_h: f32,
 }
 
+/// The tracking marker's values from the last frame, for `track debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarkerLast {
+    /// The struct as read (None: feature off, not resolved, no game state).
+    pub tracking: Option<Tracking>,
+    /// The target in map px (None: not active, or no map record for it).
+    pub map: Option<(f32, f32)>,
+    /// Where the plus was drawn (screen px) and whether it was pinned to
+    /// the frame edge.
+    pub screen: (f32, f32),
+    pub pinned: bool,
+    pub drawn: bool,
+}
+
 #[derive(Debug)]
 pub struct Overlay {
     pub coords: Coords,
+    pub track: Track,
+    pub marker: MarkerLast,
     pub cal: Calibrator,
     /// `coords hook on|off`: draw the element ourselves after the map (true)
     /// or leave it to the engine's text pass (false, debugging aid).
@@ -47,6 +68,8 @@ impl Default for Overlay {
     fn default() -> Self {
         Overlay {
             coords: Coords::default(),
+            track: Track::default(),
+            marker: MarkerLast::default(),
             cal: Calibrator::default(),
             hook_on: true,
             map_open: false,
@@ -78,7 +101,8 @@ impl Overlay {
         host.el_apply_style(&self.style());
     }
 
-    /// Tail of `RenderImpl`, every frame the minimap is drawn.
+    /// Tail of `RenderImpl`, every frame the minimap is drawn: the tracking
+    /// marker first (a quad over the map), then the overlay text on top.
     pub fn render(&mut self, host: &mut impl Host) {
         if self.mem_delay > 0 {
             self.mem_delay -= 1;
@@ -86,7 +110,51 @@ impl Overlay {
                 host.diagnostic(Diag::MemNow, &*self);
             }
         }
+        self.marker(host);
         self.overlay(host);
+    }
+
+    /// Draw the wide-scan tracking marker: a plus over the tracked target's
+    /// map position, placed the way the stock dots are, and pinned to the
+    /// frame edge in the target's direction when it is outside the view.
+    pub fn marker(&mut self, host: &mut impl Host) {
+        self.marker = MarkerLast::default();
+        if !self.track.enabled {
+            return;
+        }
+        let Some(t) = host.widescan_tracking() else {
+            return;
+        };
+        self.marker.tracking = Some(t);
+        if !t.active() {
+            return;
+        }
+        let Some(map) = host.map_pos_of_world(t.world()) else {
+            return;
+        };
+        self.marker.map = Some(map);
+        let mm = host.minimap();
+        let Some(target) = mm.to_screen(map) else {
+            return;
+        };
+        // sizes in minimap units, like the stock dots (ppu = Scale * uiscale)
+        let ppu = effective_scale(host.frame().ppu);
+        let half = self.track.size as f32 * ppu;
+        let thick = (half * PLUS_THICK_RATIO).max(1.0);
+        let outline = (PLUS_OUTLINE_UNITS * ppu).max(1.0);
+        // keep the whole plus inside the frame line
+        let limit = (mm.radius_px - (half + outline)).max(0.0);
+        let (pos, pinned) = pin(mm.center, target, limit, host.square_flag());
+        self.marker.screen = pos;
+        self.marker.pinned = pinned;
+        host.draw_triangles(&plus_with_outline(
+            pos,
+            half,
+            thick,
+            outline,
+            self.track.color,
+        ));
+        self.marker.drawn = true;
     }
 
     /// `RenderImpl`'s "map loaded" check. Returns true when the whole minimap
@@ -208,6 +276,9 @@ pub mod tests {
     use super::*;
     use crate::layout::Frame;
 
+    /// A scripted world (x, z, y) -> map px transform.
+    pub type WorldToMap = fn([f32; 3]) -> Option<(f32, f32)>;
+
     /// A recording Host with a scripted game state.
     #[derive(Debug, Default)]
     pub struct MockHost {
@@ -235,6 +306,11 @@ pub mod tests {
         pub map_window_queries: u32,
         pub map_view: Option<crate::menu::MapView>,
         pub diags: Vec<Diag>,
+        pub tracking: Option<Tracking>,
+        pub minimap: Option<crate::marker::Minimap>,
+        /// world (x, z, y) -> map px, as the stock transform would answer
+        pub world_to_map: Option<WorldToMap>,
+        pub triangles: Vec<Vec<crate::marker::ColorVertex>>,
     }
 
     impl MockHost {
@@ -283,6 +359,18 @@ pub mod tests {
         }
         fn player_map_pos(&self) -> Option<(f32, f32)> {
             self.player_pos
+        }
+        fn map_pos_of_world(&self, world: [f32; 3]) -> Option<(f32, f32)> {
+            self.world_to_map.and_then(|f| f(world))
+        }
+        fn minimap(&self) -> crate::marker::Minimap {
+            self.minimap.expect("minimap")
+        }
+        fn draw_triangles(&mut self, verts: &[crate::marker::ColorVertex]) {
+            self.triangles.push(verts.to_vec());
+        }
+        fn widescan_tracking(&mut self) -> Option<Tracking> {
+            self.tracking
         }
         fn settings_get_bool(&self, key: &str) -> bool {
             *self.bools.get(key).unwrap_or(&false)
@@ -575,6 +663,156 @@ pub mod tests {
         assert_eq!(h.styles[0].font_size, 16.0);
         assert_eq!(h.styles[0].font, "Consolas");
         assert_eq!(h.styles[0].bg_border, 4.0);
+    }
+
+    /// The stock transform for a 512 px map at scale 1: map x = world y / 5
+    /// + 256, map y = 256 - world x / 5 (offsets chosen for the test).
+    fn fake_transform(w: [f32; 3]) -> Option<(f32, f32)> {
+        if w[1] > 1000.0 {
+            return None; // "no map record" (another floor)
+        }
+        Some((w[2] / 5.0 + 256.0, 256.0 - w[0] / 5.0))
+    }
+
+    /// Minimap centred at (500, 400), 2 screen px per map px, radius 100 px,
+    /// player at map (300, 180).
+    fn with_marker() -> (Overlay, MockHost) {
+        let mut o = Overlay::default();
+        o.track.enabled = true;
+        let mut h = MockHost::typical();
+        h.world_to_map = Some(fake_transform);
+        h.minimap = Some(crate::marker::Minimap {
+            center: (500.0, 400.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (300.0 / 512.0, 180.0 / 512.0),
+            radius_px: 100.0,
+        });
+        h.tracking = Some(Tracking {
+            status: 1,
+            x: 0.0,
+            z: 0.0,
+            y: 0.0,
+            index: 0x123,
+            level: 50,
+        });
+        (o, h)
+    }
+
+    fn bbox(v: &[crate::marker::ColorVertex]) -> (f32, f32, f32, f32) {
+        v.iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)),
+        )
+    }
+
+    #[test]
+    fn marker_is_drawn_at_the_target_when_in_view() {
+        let (mut o, mut h) = with_marker();
+        // world (x=350, y=270) -> map (310, 186) -> screen (520, 412)
+        h.tracking.as_mut().unwrap().x = 350.0;
+        h.tracking.as_mut().unwrap().y = 270.0;
+        o.render(&mut h);
+        assert!(o.marker.drawn);
+        assert!(!o.marker.pinned);
+        assert_eq!(o.marker.map, Some((310.0, 186.0)));
+        assert_eq!(o.marker.screen, (520.0, 412.0));
+        assert_eq!(h.triangles.len(), 1);
+        let v = &h.triangles[0];
+        assert_eq!(v.len(), 36);
+        // size 8 units at ppu 1: outline plus spans 9 each way
+        assert_eq!(bbox(v), (511.0, 403.0, 529.0, 421.0));
+        assert_eq!(v[18].color, 0xffff_2020);
+        assert_eq!(v[0].color, 0xff00_0000);
+        // the overlay text is still handled after the marker
+        assert_eq!(h.visible, Some(false), "coords disabled: element hidden");
+    }
+
+    #[test]
+    fn marker_is_pinned_to_the_frame_edge_in_the_right_direction() {
+        let (mut o, mut h) = with_marker();
+        // far to the east: map (1310, 180) -> screen x = 500 + 2020
+        h.tracking.as_mut().unwrap().y = 5270.0; // (5270/5 + 256) = 1310
+        h.tracking.as_mut().unwrap().x = 380.0; // 256 - 76 = 180
+        o.render(&mut h);
+        assert!(o.marker.drawn && o.marker.pinned);
+        // limit = 100 - (8 + 1) = 91 px from the centre, due east
+        assert_eq!(o.marker.screen, (591.0, 400.0));
+        // square frame: Chebyshev pinning keeps the same answer on an axis
+        h.square = true;
+        o.render(&mut h);
+        assert_eq!(o.marker.screen, (591.0, 400.0));
+        // and reaches the corner on a diagonal
+        h.tracking.as_mut().unwrap().x = -4670.0; // map y = 256 + 934 = 1190 -> +2020 px
+        o.render(&mut h);
+        assert!(o.marker.pinned);
+        let (x, y) = o.marker.screen;
+        assert!((x - 591.0).abs() < 1e-3 && (y - 491.0).abs() < 1e-3, "{x} {y}");
+        h.square = false;
+        o.render(&mut h);
+        let (x, y) = o.marker.screen;
+        let d = ((x - 500.0).powi(2) + (y - 400.0).powi(2)).sqrt();
+        assert!((d - 91.0).abs() < 1e-2, "on the circle: {d}");
+    }
+
+    #[test]
+    fn marker_sizes_scale_with_the_pixels_per_unit() {
+        let (mut o, mut h) = with_marker();
+        h.frame.as_mut().unwrap().ppu = 2.5;
+        o.track.size = 10;
+        h.tracking.as_mut().unwrap().x = 380.0; // map y 180 -> centre
+        h.tracking.as_mut().unwrap().y = 220.0; // map x 300 -> centre
+        o.render(&mut h);
+        assert_eq!(o.marker.screen, (500.0, 400.0));
+        // half 25 px + outline 2.5 px
+        assert_eq!(bbox(&h.triangles[0]), (472.5, 372.5, 527.5, 427.5));
+    }
+
+    #[test]
+    fn marker_needs_the_feature_an_active_track_and_a_map_record() {
+        let (mut o, mut h) = with_marker();
+        o.track.enabled = false;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.marker, MarkerLast::default());
+        o.track.enabled = true;
+        // nothing resolved
+        let saved = h.tracking.take();
+        o.render(&mut h);
+        assert!(h.triangles.is_empty() && o.marker.tracking.is_none());
+        // tracking struct present but idle
+        h.tracking = saved;
+        h.tracking.as_mut().unwrap().status = 0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert!(o.marker.tracking.is_some() && !o.marker.drawn);
+        h.tracking.as_mut().unwrap().status = 1;
+        h.tracking.as_mut().unwrap().index = 0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        // active but on another floor: no map record
+        h.tracking.as_mut().unwrap().index = 5;
+        h.tracking.as_mut().unwrap().z = 5000.0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.marker.map, None);
+        // map scale not set yet
+        h.tracking.as_mut().unwrap().z = 0.0;
+        h.minimap.as_mut().unwrap().u_per_screen_px = 0.0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert!(o.marker.map.is_some() && !o.marker.drawn);
+    }
+
+    #[test]
+    fn marker_is_not_drawn_from_the_map_gate() {
+        // HideOnMap skips the minimap; the gate draws only the overlay text
+        let (mut o, mut h) = with_marker();
+        o.coords.enabled = true;
+        h.map_window_open = true;
+        assert!(o.map_gate(&mut h));
+        assert!(h.triangles.is_empty());
+        assert_eq!(h.draws, 1);
     }
 
     #[test]
