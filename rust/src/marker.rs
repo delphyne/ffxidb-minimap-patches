@@ -1,7 +1,10 @@
 //! The wide-scan tracking marker on the minimap: where the tracked target
 //! lands on screen (the stock dot placement's formula), how it is pinned to
 //! the frame edge when it is out of view, and the triangles that draw the
-//! plus. Pure geometry; the host draws the triangles.
+//! plus. Pure geometry; the host draws the triangles. The pin limit is the
+//! visible frame line (the frame quad inset by the art's margins, see
+//! `layout`), which lies outside the dot clip radius below; the overlay
+//! computes it.
 //!
 //! Stock placement (`1006e140`): a map pixel `m` goes to
 //! `centre + (m * u_per_map_px - player_uv) / u_per_screen_px`, where

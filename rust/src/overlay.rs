@@ -5,7 +5,7 @@
 use crate::art::SQUARE_INSETS;
 use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
 use crate::host::{Diag, Host, Style};
-use crate::layout::{effective_scale, frame_position, pointer_position, Insets};
+use crate::layout::{effective_scale, frame_position, pointer_position, Frame, Insets};
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
@@ -15,6 +15,20 @@ use crate::settings::{Coords, Track};
 use crate::widescan::Tracking;
 
 pub const UNCALIBRATED_TEXT: &str = "coords: run mapcal";
+
+/// The visible-frame margins of the frame art in use.
+fn frame_insets(square: bool) -> Insets {
+    Insets::from_array(if square { SQUARE_INSETS } else { ROUND_INSETS })
+}
+
+/// Half the visible frame's extent in screen px: the radius of the ring
+/// (round art) or half the side of the square, measured from the frame
+/// centre. The smaller axis wins if the art is not square.
+fn visible_half_extent(frame: &Frame, insets: &Insets) -> f32 {
+    let w = frame.width_px() * (1.0 - insets.left_right) * 0.5;
+    let h = frame.height_px() * (1.0 - insets.top_bottom) * 0.5;
+    w.min(h).max(0.0)
+}
 
 /// Values from the last frame, kept for `coords debug`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,13 +152,17 @@ impl Overlay {
             return;
         };
         // sizes in minimap units, like the stock dots (ppu = Scale * uiscale)
-        let ppu = effective_scale(host.frame().ppu);
+        let frame = host.frame();
+        let ppu = effective_scale(frame.ppu);
         let half = self.track.size as f32 * ppu;
         let thick = (half * PLUS_THICK_RATIO).max(1.0);
         let outline = (PLUS_OUTLINE_UNITS * ppu).max(1.0);
-        // keep the whole plus inside the frame line
-        let limit = (mm.radius_px - (half + outline)).max(0.0);
-        let (pos, pinned) = pin(mm.center, target, limit, host.square_flag());
+        // Out of view: the plus is centred on the visible frame line. That
+        // line is the frame quad inset by the art's margins, not the dot clip
+        // circle (`mm.radius_px`), which sits inside it.
+        let square = host.square_flag();
+        let limit = visible_half_extent(&frame, &frame_insets(square));
+        let (pos, pinned) = pin(mm.center, target, limit, square);
         self.marker.screen = pos;
         self.marker.pinned = pinned;
         host.draw_triangles(&plus_with_outline(
@@ -243,14 +261,9 @@ impl Overlay {
         let (px, py) = if self.pointer_mode {
             pointer_position(host.mouse(), scale, ew, POINTER_GAP_PX)
         } else {
-            let insets = Insets::from_array(if host.square_flag() {
-                SQUARE_INSETS
-            } else {
-                ROUND_INSETS
-            });
             frame_position(
                 &host.frame(),
-                &insets,
+                &frame_insets(host.square_flag()),
                 scale,
                 ew,
                 eh,
@@ -674,8 +687,9 @@ pub mod tests {
         Some((w[2] / 5.0 + 256.0, 256.0 - w[0] / 5.0))
     }
 
-    /// Minimap centred at (500, 400), 2 screen px per map px, radius 100 px,
-    /// player at map (300, 180).
+    /// Minimap centred at (500, 400), 2 screen px per map px, dot clip
+    /// radius 100 px, player at map (300, 180). The mock frame is a 248 px
+    /// quad, so the visible ring is 105 px from the centre.
     fn with_marker() -> (Overlay, MockHost) {
         let mut o = Overlay::default();
         o.track.enabled = true;
@@ -736,23 +750,34 @@ pub mod tests {
         h.tracking.as_mut().unwrap().x = 380.0; // 256 - 76 = 180
         o.render(&mut h);
         assert!(o.marker.drawn && o.marker.pinned);
-        // limit = 100 - (8 + 1) = 91 px from the centre, due east
-        assert_eq!(o.marker.screen, (591.0, 400.0));
-        // square frame: Chebyshev pinning keeps the same answer on an axis
+        // centred on the visible ring: the 248 px quad inset by the round
+        // art's margins is 210 px across, so 105 px from the centre, due
+        // east -- not on the 100 px dot clip circle, and not pulled inward
+        // by the plus's own size
+        let ring = 248.0 * (1.0 - ROUND_INSETS[3]) * 0.5;
+        assert!((ring - 105.0).abs() < 1e-3, "{ring}");
+        let (x, y) = o.marker.screen;
+        assert!((x - 605.0).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
+        // square frame: Chebyshev pinning onto the square art's visible line
+        let side = 248.0 * (1.0 - SQUARE_INSETS[3]) * 0.5;
         h.square = true;
         o.render(&mut h);
-        assert_eq!(o.marker.screen, (591.0, 400.0));
+        let (x, y) = o.marker.screen;
+        assert!((x - (500.0 + side)).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
         // and reaches the corner on a diagonal
         h.tracking.as_mut().unwrap().x = -4670.0; // map y = 256 + 934 = 1190 -> +2020 px
         o.render(&mut h);
         assert!(o.marker.pinned);
         let (x, y) = o.marker.screen;
-        assert!((x - 591.0).abs() < 1e-3 && (y - 491.0).abs() < 1e-3, "{x} {y}");
+        assert!(
+            (x - (500.0 + side)).abs() < 1e-3 && (y - (400.0 + side)).abs() < 1e-3,
+            "{x} {y}"
+        );
         h.square = false;
         o.render(&mut h);
         let (x, y) = o.marker.screen;
         let d = ((x - 500.0).powi(2) + (y - 400.0).powi(2)).sqrt();
-        assert!((d - 91.0).abs() < 1e-2, "on the circle: {d}");
+        assert!((d - 105.0).abs() < 1e-2, "on the ring: {d}");
     }
 
     #[test]
