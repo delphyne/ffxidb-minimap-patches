@@ -67,11 +67,14 @@ if __name__ == '__main__':
     C = 124
 
     # ---- square frame: remap the ring's radial profile onto Chebyshev distance ----
-    profile = {C - x: P(x, C) for x in range(0, C)}   # distance-from-centre -> RGBA along the ring
+    # The ring is centred between pixels, at (123.5, 123.5): its solid line is
+    # cols 19..23 and 224..228.  Distances are measured from there (half-integers)
+    # so the square line lands on the same columns and rows on all four sides.
+    profile = {C - 0.5 - x: P(x, C) for x in range(0, C)}   # distance-from-centre -> RGBA along the ring
     fr = bytearray(w*h*4)
     for y in range(h):
         for x in range(w):
-            d = max(abs(x - C), abs(y - C))
+            d = max(abs(x - C + 0.5), abs(y - C + 0.5))
             fr[(y*w+x)*4:(y*w+x)*4+4] = bytes(profile.get(d, (0, 0, 0, 0)))
     # copy the original "N" compass tab (dark blob + white glyph) onto the top edge.
     # Columns 103..144 hold the trapezoid; outside that the ring's arms curve down

@@ -195,6 +195,11 @@ pub const LUACORE_CTX_RVA: u32 = 0x1ca420;
 /// spans rows/cols 19..228 of 248 -> 19/248 and 38/248.
 pub const ROUND_INSETS: [f32; 4] = [0.0766129, 0.1532258, 0.0766129, 0.1532258];
 
+/// Half the thickness of the frame art's solid line, as a fraction of the
+/// quad: the line is 5 of 248 texels (ring and square art alike), so its
+/// middle lies this far inside the visible-frame edge the insets describe.
+pub const FRAME_LINE_HALF: f32 = 2.5 / 248.0;
+
 /// Tracking marker: arm thickness as a fraction of the arm half-length, and
 /// the dark outline width, in minimap units (scaled by `PPU` like the dots).
 pub const PLUS_THICK_RATIO: f32 = 0.25;

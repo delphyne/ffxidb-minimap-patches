@@ -9,6 +9,7 @@ use crate::layout::{effective_scale, frame_position, pointer_position, Frame, In
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
+    FRAME_LINE_HALF,
     BG_BORDER_PX, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_GAP_PX, ROUND_INSETS,
 };
 use crate::settings::{Coords, Track};
@@ -157,11 +158,16 @@ impl Overlay {
         let half = self.track.size as f32 * ppu;
         let thick = (half * PLUS_THICK_RATIO).max(1.0);
         let outline = (PLUS_OUTLINE_UNITS * ppu).max(1.0);
-        // Out of view: the plus is centred on the visible frame line. That
-        // line is the frame quad inset by the art's margins, not the dot clip
-        // circle (`mm.radius_px`), which sits inside it.
+        // Out of view: the plus is centred on the middle of the frame's
+        // navy line. The insets give the line's outer edge (the quad inset by
+        // the art's margins); the line is 5 texels thick, so its middle is
+        // half that inside. All of it is screen px scaled with the quad, so
+        // it follows Scale and UI scale; the plus's own size does not enter.
+        // (`mm.radius_px`, the dot clip, lies a few px inside the line.)
         let square = host.square_flag();
-        let limit = visible_half_extent(&frame, &frame_insets(square));
+        let outer = visible_half_extent(&frame, &frame_insets(square));
+        let line_half = frame.width_px().min(frame.height_px()) * FRAME_LINE_HALF;
+        let limit = (outer - line_half).max(0.0);
         let (pos, pinned) = pin(mm.center, target, limit, square);
         self.marker.screen = pos;
         self.marker.pinned = pinned;
@@ -535,7 +541,14 @@ pub mod tests {
             ..MockHost::typical()
         };
         square.render(&mut hs);
-        if SQUARE_INSETS == ROUND_INSETS {
+        // The generated square art is symmetric like the ring, so its insets
+        // match the ring's (to the six decimals square_insets.txt holds) and
+        // the box lands in the same place; art with other margins moves it.
+        let same = SQUARE_INSETS
+            .iter()
+            .zip(ROUND_INSETS.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-5);
+        if same {
             assert_eq!(hr.location, hs.location);
         } else {
             assert_ne!(hr.location, hs.location);
@@ -689,7 +702,8 @@ pub mod tests {
 
     /// Minimap centred at (500, 400), 2 screen px per map px, dot clip
     /// radius 100 px, player at map (300, 180). The mock frame is a 248 px
-    /// quad, so the visible ring is 105 px from the centre.
+    /// quad, so the ring's solid outer edge is 105 px from the centre and
+    /// the plus pins on the middle of the 5 px ring, 102.5 px out.
     fn with_marker() -> (Overlay, MockHost) {
         let mut o = Overlay::default();
         o.track.enabled = true;
@@ -750,16 +764,18 @@ pub mod tests {
         h.tracking.as_mut().unwrap().x = 380.0; // 256 - 76 = 180
         o.render(&mut h);
         assert!(o.marker.drawn && o.marker.pinned);
-        // centred on the visible ring: the 248 px quad inset by the round
-        // art's margins is 210 px across, so 105 px from the centre, due
-        // east -- not on the 100 px dot clip circle, and not pulled inward
-        // by the plus's own size
+        // centred on the ring: the 248 px quad inset by the round art's
+        // margins is 210 px across, so the ring's solid outer edge is 105 px
+        // from the centre; the line is 5 px thick on this quad, so the
+        // plus's centre goes 102.5 px out, whatever its size (the dot clip
+        // circle at 100 px does not enter)
         let ring = 248.0 * (1.0 - ROUND_INSETS[3]) * 0.5;
         assert!((ring - 105.0).abs() < 1e-3, "{ring}");
         let (x, y) = o.marker.screen;
-        assert!((x - 605.0).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
-        // square frame: Chebyshev pinning onto the square art's visible line
-        let side = 248.0 * (1.0 - SQUARE_INSETS[3]) * 0.5;
+        assert!((x - 602.5).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
+        // square frame: Chebyshev pinning onto the middle of the square
+        // art's line
+        let side = 248.0 * (1.0 - SQUARE_INSETS[3]) * 0.5 - 2.5;
         h.square = true;
         o.render(&mut h);
         let (x, y) = o.marker.screen;
@@ -777,7 +793,7 @@ pub mod tests {
         o.render(&mut h);
         let (x, y) = o.marker.screen;
         let d = ((x - 500.0).powi(2) + (y - 400.0).powi(2)).sqrt();
-        assert!((d - 105.0).abs() < 1e-2, "on the ring: {d}");
+        assert!((d - 102.5).abs() < 1e-2, "on the ring: {d}");
     }
 
     #[test]

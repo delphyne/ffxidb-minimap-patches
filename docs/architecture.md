@@ -70,7 +70,7 @@ A `cdylib` for `i686-pc-windows-gnu` with no dependencies. Two halves:
 | `hookdll` | Hook.dll base recovery and version guard | match / mismatch |
 | `sig` | Windower-style byte signatures (`A1????????85C0`) over an image copy | wildcards, uniqueness, boundaries |
 | `widescan` | FFXiMain's wide-scan tracking struct: signature -> addresses -> values | the real match bytes, the game's "active" rule |
-| `marker` | the tracking plus: stock dot placement, pinning onto the visible frame line (circle/square; the overlay derives the radius from the frame quad and art insets), triangles | scale/centre, pinning directions, no double-covered pixels |
+| `marker` | the tracking plus: stock dot placement, pinning onto the middle of the frame line (circle/square; the overlay derives it from the frame quad, the art insets and the line's 5-of-248 thickness), triangles | scale/centre, pinning directions, no double-covered pixels |
 | `overlay` | the per-frame logic, the marker and the map gate | every mode against a mock host |
 | `command` | `//ffxidb square`, `//ffxidb coords …`, `//ffxidb track …` | every subcommand against a mock host |
 | `api` | the slot table | **matches `patch/rs_api.inc`** |

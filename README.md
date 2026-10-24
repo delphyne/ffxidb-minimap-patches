@@ -34,9 +34,9 @@ enabled):
 - **Wide-scan tracking marker** — `//ffxidb track on`. While a wide-scan
   target is being tracked (the game's full-screen map shows a large plus on
   it), the same plus is drawn on the minimap at the target's position; when
-  the target is outside the minimap's view the plus is centred on the
-  visible frame line in the target's direction (circle or square to match
-  the frame).
+  the target is outside the minimap's view the plus is pinned to the map's
+  edge in the target's direction, centred on the frame line (circle or
+  square to match the frame).
   `//ffxidb track` lists its settings (`enabled`, `color`, `size`),
   `//ffxidb track <setting> <value>` sets one; they persist as a `<Track>`
   block in `settings/FFXIDB.xml`. The game's tracking state is found with the
