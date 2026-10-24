@@ -178,12 +178,14 @@ extern "system" fn unload(this: u32) {
 
 extern "system" fn load_element(elem: u32) -> u32 {
     with_state(0, 0, |ov, _| {
-        xml::load_element(&RealMem, elem, &mut ov.coords, &mut ov.track) as u32
+        xml::load_element(&RealMem, elem, &mut ov.coords, &mut ov.track, &mut ov.icons) as u32
     })
 }
 
 extern "system" fn save_global(global: u32) {
-    with_state(0, (), |ov, host| host.save_blocks(global, &ov.coords, &ov.track));
+    with_state(0, (), |ov, host| {
+        host.save_blocks(global, &ov.coords, &ov.track, &ov.icons)
+    });
 }
 
 extern "system" fn map_gate(this: u32) -> u32 {

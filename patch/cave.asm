@@ -460,7 +460,8 @@ co_help:
     db "    \cs(255,255,255)sq|square\cr - Toggles the square minimap frame.", 10
     db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap, followonmap, mapx, mapy, mapw, maph.", 10
     db "    \cs(255,255,255)co|coords mapcal [<L-N>|reset]\cr - Calibrates the full-screen map for pointer coordinates (two samples).", 10
-    db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size."
+    db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size.", 10
+    db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph)."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

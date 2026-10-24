@@ -43,6 +43,23 @@ enabled):
   byte signature Windower's LuaCore uses, so it follows client updates
   (docs/plugin-internals.md "Wide scan"). **Built 2026-10-22, not yet run in
   game**; `//ffxidb track debug` prints what it resolved and drew.
+- **Map points of interest** — `//ffxidb icons on`. The icons the game's
+  full-screen map shows (home points, telepoints, survival guides,
+  waypoints, cavernous maws, Eschan portals, ethereal ingresses, zone lines
+  and floor changes) are drawn on the minimap as small glyphs at their map
+  positions, read live from the client's own per-zone data through the
+  game's resource lookup, so nothing has to be kept up to date. Points the
+  game shows as unavailable (an unregistered home point, an unread guide)
+  are dimmed (`showlocked false` hides them); `showexits false` hides zone
+  lines and floor changes. `//ffxidb icons` lists its settings (`enabled`,
+  `size`, `showlocked`, `showexits`, `style`); they persist as an `<Icons>`
+  block. The icons are the client's own art, borrowed at run time from the
+  UI sprites the full-screen map draws them with (no files read, nothing
+  extracted); `style glyph` uses the patch's simple shapes instead, which
+  are also the fallback on an unmatched client build. **Built 2026-10-23,
+  not yet run in game**; `//ffxidb icons debug` prints what it resolved
+  and read (docs/plugin-internals.md "Map points of interest", "Map icon
+  art").
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
@@ -70,6 +87,7 @@ rust/                 ffxidb_rs.dll: every feature, parser and layout rule
   src/api.rs          the slot table the shim calls (checked against patch/rs_api.inc)
   src/overlay.rs, command.rs, layout.rs, ...   host-independent logic + tests
   src/widescan.rs, sig.rs, marker.rs           the tracking marker: state, signature, geometry
+  src/poi.rs, sprites.rs, icons.rs             the game's map points of interest: table fetch, the client's icon art, glyph fallback
   src/engine.rs       the only code that dereferences game memory
 patch/
   cave.asm            the shim (NASM): loader + hook stubs, no logic

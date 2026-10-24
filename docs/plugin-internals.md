@@ -214,6 +214,83 @@ index on cancel (`FUN_0bdd9430`). The companion `WideScanEntities` signature
 (`A1????????85C0741A8B4C24048D14498D84D0`, same pointer, 24-byte entries) is
 the scan result list and is not used.
 
+## Map points of interest (FFXiMain, client of 2026-10-21)
+
+The full-screen map marks home points, survival guides, waypoints, maws,
+zone lines and floor changes with icons. They are **client data**: each
+zone ships 20 resources (ids `0xf600 .. 0xf613`), a 0x280-byte page of 32
+entries each, and the map window (`menu    mapframe`) copies the pages
+into its own table when it opens. Found 2026-10-23 from the label strings
+(`Home Point`, `Survival Guide`, ...; Ghidra on the live image dump, base
+`0x0bce0000`); the patch reads the same pages (`rust/src/poi.rs`).
+
+| what | where | notes |
+|---|---|---|
+| label table | `.data` RVA `0x382190`, 12 × 8 bytes `{u8 icon, u8 greyed-palette, u16, char* name}` | kind order: Home Point, Telepoint, Survival Guide, Waypoint, Beginner, ZoneChange, Atmos (a cavernous maw), Up, Down, Atmos(S), Eschan Portal, Ethereal Ingress; icon ids `0c 0c 0d 13 10 0e 0f 11 12 0f 13 13` |
+| map window fields | `+0x6b4` icon element list (16 × 0x20, built by `FUN_0bed97a0`), `+0x6b8` loaded-pages bitmask, `+0x6bc` the 0x3200-byte table, `+0x100` i16 zone shown, `+0x102` u16 submap shown | allocated by `FUN_0bed92e0`, freed by `FUN_0bed9370` |
+| page loader | `FUN_0bed9420` (RVA `0x1f9420`) | for each page bit not set: `res = lookup(mgr, 0xf600 + i)`; if `res`, copy 0x280 bytes from `[res + 0x1580]`; sets the bit; re-filters when all 20 are in |
+| resource lookup | `FUN_0be3b9e0`, thiscall(`mgr = [.data 0x621808]`, id) | an MRU cache of 100 resource objects (id at `+0x14b0`, `FUN_0be3b970` walks it): returns the object when loaded, else starts an **asynchronous** file read (`FUN_0bea46e0` with a callback) into a slot and returns 0; 0 forever for an id the zone has no file for |
+| ready routine | `FUN_0bd79210`: `mov al,[0xc165824]; and al,8; neg al; sbb eax,eax; and eax,0xc1658c4; ret` | the game-state block, or 0 before login; the block also holds the "unlocked" bitmaps |
+| entry (20 bytes) | `+0` u16 id, `+2` u16 kind, `+4` u16 zone (0 = empty), `+6` u8 submap, `+7` u8 unlock bit, `+8` i32 x, `+0xc` i32 y, `+0x10` unknown | x, y are **map px × 1000** (`fild; fmul [0xc00a22c] = 0.001`); the window filters `zone == +0x100 && submap == +0x102` |
+| availability | kinds 0, 1, 2, 3, 9, 10 → `FUN_0beabc70/cb0/cf0/d30/d70/db0`: `test [block + off + (bit/32)*4], 1 << (bit%32)` with `off` = `0x00, 0x30, 0x10, 0x20, 0x34, 0x38` | the icon is drawn greyed when the bit is clear (unregistered home point, unread guide); other kinds are always available |
+
+The patch finds all of this with one signature on the loader's page loop
+(`offsets.rs` `poi::LOADER_SIG`, 94 bytes from RVA `0x1f9437`): it
+decodes the ready routine (`call rel32`, then its bytes are checked
+against the shape above), the manager pointer, the lookup routine, the
+base id and the data offset, and insists on a unique match. Per frame
+with icons on, `poi_visible` runs the game's own fetch for pages not yet
+copied (throttled to every 30 frames while incomplete), filters by the
+plugin's zone (`[[core+0x40]+2]`) and submap (`this+0x22c`, what
+UpdateImpl stored), and evaluates the availability bit. **Built
+2026-10-23, not yet run in game.** Unverified: that the entry coordinates
+land in the same map-pixel space as the plugin's transform (the game's
+image is 512 px like the plugin's, and the window's pan is in the same
+units, so they should), and that calling the lookup from the plugin's
+render hook (the game's main thread, where the window calls it from its
+update) behaves. `//ffxidb icons debug` prints the resolved addresses,
+the table state and the first entries on the current submap.
+
+Not the same thing: `M%03d%02d.MRK` / `M%03d%02d_%08d.MRK` (`FUN_0bed80b0`,
+magic `KMIX`) are the **player's own placed markers**, 2 × 10 per map,
+stored under `USER/<id>/` — a possible later feature.
+
+### Map icon art (the client's UI sprites)
+
+The map window's icons are drawn by the generic menu renderer from the
+client's **UI sprite parts**, which live outside the window, so the patch
+borrows them at run time (`rust/src/sprites.rs`); no DAT reading or
+texture decoding. Traced 2026-10-23 from the window's icon elements:
+
+| what | where | notes |
+|---|---|---|
+| icon elements | view object `+0x9c` → `+0x6b4` list (16 × 0x20: `+0` flags `0x81`, `+2` icon id, `+4` palette, `+6`/`+8` i16 x/y, `+0x18` name), count `+0xa1` | built by `FUN_0bed97a0`/`FUN_0bed99a0`, drawn by `FUN_0becebd0` → `FUN_0bece7b0` (one element) → `FUN_0bece650` (the icon's part, optional palette part) |
+| the view object | `[mapframe menu + 0x0c]`, vtable `0xc01a8b8` (derived from `0xc01a000`, ctor `FUN_0bece230`) | the same object that holds pan/zoom, the POI table (`+0x6bc`) and the zone/submap shown (`+0x100`/`+0x102`) |
+| part setup | `FUN_0bed8549..` (RVA `0x1f8549`), `sprites::VIEW_SETUP_SIG` | `push 2; call parts_of_group` → `arr = [[table + 2*4]]`; 20 parts `arr[idx[i]]` with `idx` the i16 table at `.rdata 0x38214c` (`64 96 00 97 9f 96 98 9a 9b 00 16b 146 147 69 204 205 20a 20b 20c 20d`), stored at `view+0x114..` with `+0x84` pointing at it and `+0x74 = 20`; a palette part (`idx 0x20e`) at `+0x88` |
+| `parts_of_group(n)` | `FUN_0bea8c30`: `[0xc342e50 + n*4]` for `n < 0x12` | the global sprite groups (`.data` RVA `0x662e50`); group 2 holds the common UI icons |
+| part (sprite group) | `+0x04` list head (node `+0` next, `+0x10` item, `+0x14` dead byte), `+0x14` count, `+0x20..+0x26` i16 extent x0 x1 y0 y1 | `FUN_0bdffb60`/`FUN_0bdffc80` draw every sprite of the list |
+| sprite | `+0x2d..+0x30` blend-mode bytes, `+0x32` texture name (16 bytes), `+0x4c` texture node (0 until first drawn), `+0x50` four `XYZRHW|DIFFUSE|TEX1` vertices (0x1c each: colour `+0x10`, u `+0x14`, v `+0x18`), `+0xc0` four i16 x corners, `+0xc8` four i16 y corners | `FUN_0bdfe980`: on first draw `strlwr`s the name (`FUN_0bff5ae8`), finds the texture node (`FUN_0bd1ac80`); positions = corner × UI scale + origin − 0.5; draws a 2-triangle strip of the 4 vertices through `FUN_0bdff300` (`SetTexture(0, [node+0x40])`, modulate) |
+| texture manager | pointer at `.data` RVA `0x47b970` (`sprites::SPRITE_DRAW_SIG` decodes it), list head `[mgr+8]`; node: `+0xc` name (16, lower case), `+0x2c` flags (bit 3 = dead), `+0x38` next, `+0x40` the Direct3D texture (`+0x44` alternate) | names are compared on all 16 bytes |
+
+The device the game draws with (`[[0xc13666c]+0xc]`) uses the same vtable
+slots as the plugin's "device wrapper" (`0xc8`, `0xf4`, `0xfc`, `0x120`,
+`0x130`), i.e. both are the IDirect3DDevice8 Windower hooks, so the game's
+texture pointer can be bound from the plugin's render hook as it is.
+`icon_art` reads a part once per icon id (`icons 0x0c..0x13` for the map
+kinds: the label table's byte 0), looks each sprite's texture up by name
+when its node is missing or dead, and reads the texture pointer every
+frame; the overlay centres the part's extent box on the point and scales
+it so the larger side is `2 × Size` minimap units, modulated by white or,
+for a locked point, `ICON_LOCKED_DIFFUSE`. `//ffxidb icons style glyph`
+falls back to the patch's shapes; so does an unmatched client build.
+**Built 2026-10-23, not yet run in game.** Unverified: that group 2's
+parts and the icon textures are resident before the map window has ever
+been opened in the session (the group array is global; the texture node
+is created lazily by the first draw, but the texture itself is looked up
+in the manager's list, which `icons debug` reports per icon), and the
+corner/UV reading against a live sprite (`icons debug` prints the first
+quad of each icon).
+
 ## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
 
 The element object behind the vtable above lives in Hook.dll (vtable at RVA
@@ -342,8 +419,9 @@ with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
   `+0x20` value `std::string`, `+0x3c` next sibling.
 
 The patch also writes a second block, `<Track>` (`Enabled` false, `Color`
-`#FFFF2020`, `Size` 8), read and written by the same hooks (`xml.rs`
-`load_element` / `write_blocks`).
+`#FFFF2020`, `Size` 8), and a third, `<Icons>` (`Enabled` false, `Size` 5,
+`ShowLocked` true, `ShowExits` true), read and written by the same hooks
+(`xml.rs` `load_element` / `write_blocks`).
 
 Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,
 `BackgroundColor`, `Font`, `CoordX`, `CoordY`) are no longer read; a flat

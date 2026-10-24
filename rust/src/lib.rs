@@ -11,7 +11,7 @@
 //! * host-independent logic, unit-tested with `cargo test` on any machine:
 //!   [`parse`], [`settings`], [`grid`], [`layout`], [`mapcal`], [`xml`],
 //!   [`msvc`], [`menu`], [`hookdll`], [`sig`], [`widescan`], [`marker`],
-//!   [`overlay`], [`command`], [`api`]
+//!   [`poi`], [`icons`], [`sprites`], [`overlay`], [`command`], [`api`]
 //! * the abstraction between the two: [`host::Host`] and [`mem::Mem`]
 //! * Windows/x86-only glue that talks to the plugin object, the Windower core
 //!   and FFXiMain through raw pointers: `engine`, `debug`, `exports`
@@ -24,6 +24,7 @@ pub mod command;
 pub mod grid;
 pub mod hookdll;
 pub mod host;
+pub mod icons;
 pub mod layout;
 pub mod mapcal;
 pub mod marker;
@@ -33,8 +34,10 @@ pub mod msvc;
 pub mod offsets;
 pub mod overlay;
 pub mod parse;
+pub mod poi;
 pub mod settings;
 pub mod sig;
+pub mod sprites;
 pub mod widescan;
 pub mod xml;
 

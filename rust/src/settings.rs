@@ -1,4 +1,4 @@
-//! The patch's settings blocks (`<Coords>` and `<Track>`): the values, their
+//! The patch's settings blocks (`<Coords>`, `<Track>` and `<Icons>`): the values, their
 //! canonical names and order (which is also the order they are written to
 //! the file), parsing from text and formatting back to text. [`Block`] is
 //! what the file reader/writer and the commands need from each.
@@ -316,6 +316,110 @@ impl Block for Track {
     }
 }
 
+// ---------------------------------------------------------------------------
+// <Icons>: the game's map points of interest on the minimap
+
+pub const ICONS_KEYS: [&str; 5] = ["Enabled", "Size", "ShowLocked", "ShowExits", "Style"];
+pub const I_ENABLED: usize = 0;
+pub const I_SIZE: usize = 1;
+pub const I_SHOWLOCKED: usize = 2;
+pub const I_SHOWEXITS: usize = 3;
+pub const I_STYLE: usize = 4;
+
+/// What the icons are drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconStyle {
+    /// The client's own icon art, borrowed from its UI sprites; falls back
+    /// to the glyphs when the client build is not matched.
+    Game,
+    /// The patch's glyphs.
+    Glyph,
+}
+
+impl IconStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            IconStyle::Game => "game",
+            IconStyle::Glyph => "glyph",
+        }
+    }
+    fn parse(s: &[u8]) -> Option<IconStyle> {
+        [IconStyle::Game, IconStyle::Glyph]
+            .into_iter()
+            .find(|v| ieq(s, v.name().as_bytes()))
+    }
+}
+
+/// Glyph half-size limits, minimap units.
+pub const MIN_ICON_SIZE: u32 = 2;
+pub const MAX_ICON_SIZE: u32 = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icons {
+    pub enabled: bool,
+    /// Glyph half-size in minimap units.
+    pub size: u32,
+    /// Draw points the game shows as unavailable (unregistered home points,
+    /// unread guides), dimmed; off hides them.
+    pub show_locked: bool,
+    /// Draw zone lines and floor changes.
+    pub show_exits: bool,
+    pub style: IconStyle,
+}
+
+impl Default for Icons {
+    fn default() -> Self {
+        Icons {
+            enabled: false,
+            size: 5,
+            show_locked: true,
+            show_exits: true,
+            style: IconStyle::Game,
+        }
+    }
+}
+
+impl Icons {
+    pub fn find_key(name: &[u8]) -> Option<usize> {
+        <Icons as Block>::key(name)
+    }
+}
+
+impl Block for Icons {
+    const NAME: &'static str = "Icons";
+    const KEYS: &'static [&'static str] = &ICONS_KEYS;
+
+    fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue> {
+        match idx {
+            I_ENABLED => self.enabled = parse_bool(value).ok_or(BadValue)?,
+            I_SIZE => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if !(MIN_ICON_SIZE..=MAX_ICON_SIZE).contains(&v) {
+                    return Err(BadValue);
+                }
+                self.size = v;
+            }
+            I_SHOWLOCKED => self.show_locked = parse_bool(value).ok_or(BadValue)?,
+            I_SHOWEXITS => self.show_exits = parse_bool(value).ok_or(BadValue)?,
+            I_STYLE => self.style = IconStyle::parse(value).ok_or(BadValue)?,
+            _ => return Err(BadValue),
+        }
+        Ok(())
+    }
+
+    fn format(&self, idx: usize) -> String {
+        let b = |v: bool| if v { "true" } else { "false" }.to_string();
+        match idx {
+            I_ENABLED => b(self.enabled),
+            I_SIZE => self.size.to_string(),
+            I_SHOWLOCKED => b(self.show_locked),
+            I_SHOWEXITS => b(self.show_exits),
+            I_STYLE => self.style.name().to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +593,49 @@ mod tests {
         for h in [HAlign::Center, HAlign::Left, HAlign::Right] {
             assert_eq!(HAlign::parse(h.name().as_bytes()), Some(h));
         }
+    }
+
+    #[test]
+    fn icons_defaults_keys_and_round_trip() {
+        let i = Icons::default();
+        assert!(!i.enabled && i.show_locked && i.show_exits);
+        assert_eq!(i.size, 5);
+        assert_eq!(<Icons as Block>::NAME, "Icons");
+        assert_eq!(Icons::find_key(b"showlocked"), Some(I_SHOWLOCKED));
+        assert_eq!(Icons::find_key(b"SIZE"), Some(I_SIZE));
+        assert_eq!(Icons::find_key(b"color"), None);
+        let mut u = Icons::default();
+        u.set(I_ENABLED, b"true").unwrap();
+        u.set(I_SIZE, b"12").unwrap();
+        u.set(I_SHOWLOCKED, b"false").unwrap();
+        u.set(I_SHOWEXITS, b"off").unwrap();
+        u.set(I_STYLE, b"GLYPH").unwrap();
+        assert_eq!(
+            u,
+            Icons {
+                enabled: true,
+                size: 12,
+                show_locked: false,
+                show_exits: false,
+                style: IconStyle::Glyph
+            }
+        );
+        let mut v = Icons::default();
+        for k in 0..ICONS_KEYS.len() {
+            v.set(k, u.format(k).as_bytes()).unwrap();
+        }
+        assert_eq!(v, u);
+    }
+
+    #[test]
+    fn icons_reject_bad_values() {
+        let mut i = Icons::default();
+        assert!(i.set(I_SIZE, b"1").is_err());
+        assert!(i.set(I_SIZE, b"33").is_err());
+        assert!(i.set(I_SIZE, b"big").is_err());
+        assert!(i.set(I_ENABLED, b"maybe").is_err());
+        assert!(i.set(I_STYLE, b"png").is_err());
+        assert!(i.set(9, b"x").is_err());
+        assert_eq!(i, Icons::default());
     }
 }

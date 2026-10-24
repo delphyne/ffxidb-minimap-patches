@@ -1,18 +1,19 @@
-//! The coordinate overlay, the wide-scan tracking marker and the game-map
-//! gate: everything that happens per frame, written against [`Host`] so it
-//! runs under test with a mock.
+//! The coordinate overlay, the wide-scan tracking marker, the game's map
+//! points of interest and the game-map gate: everything that happens per
+//! frame, written against [`Host`] so it runs under test with a mock.
 
 use crate::art::SQUARE_INSETS;
 use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
-use crate::host::{Diag, Host, Style};
+use crate::host::{Diag, Host, Style, TexVertex};
+use crate::icons::{color, glyph_with_outline, locked_color};
 use crate::layout::{effective_scale, frame_position, pointer_position, Frame, Insets};
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
-    FRAME_LINE_HALF,
-    BG_BORDER_PX, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_GAP_PX, ROUND_INSETS,
+    BG_BORDER_PX, FRAME_LINE_HALF, ICON_LOCKED_DIFFUSE, ICON_OUTLINE_UNITS, PLUS_OUTLINE_UNITS,
+    PLUS_THICK_RATIO, POINTER_GAP_PX, ROUND_INSETS,
 };
-use crate::settings::{Coords, Track};
+use crate::settings::{Coords, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
 
 pub const UNCALIBRATED_TEXT: &str = "coords: run mapcal";
@@ -59,11 +60,27 @@ pub struct MarkerLast {
     pub drawn: bool,
 }
 
+/// The point-of-interest pass's values from the last frame, for `icons debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IconsLast {
+    /// The zone and submap asked for (None: feature off or no map yet).
+    pub map: Option<(u16, u32)>,
+    /// The game's table answered (client matched, game state present).
+    pub available: bool,
+    /// Entries on this submap, and how many landed inside the clip.
+    pub candidates: u32,
+    pub drawn: u32,
+    /// How many of those used the client's own icon art.
+    pub art: u32,
+}
+
 #[derive(Debug)]
 pub struct Overlay {
     pub coords: Coords,
     pub track: Track,
+    pub icons: Icons,
     pub marker: MarkerLast,
+    pub icons_last: IconsLast,
     pub cal: Calibrator,
     /// `coords hook on|off`: draw the element ourselves after the map (true)
     /// or leave it to the engine's text pass (false, debugging aid).
@@ -84,7 +101,9 @@ impl Default for Overlay {
         Overlay {
             coords: Coords::default(),
             track: Track::default(),
+            icons: Icons::default(),
             marker: MarkerLast::default(),
+            icons_last: IconsLast::default(),
             cal: Calibrator::default(),
             hook_on: true,
             map_open: false,
@@ -117,7 +136,8 @@ impl Overlay {
     }
 
     /// Tail of `RenderImpl`, every frame the minimap is drawn: the tracking
-    /// marker first (a quad over the map), then the overlay text on top.
+    /// marker first (a quad over the map), the point-of-interest glyphs,
+    /// then the overlay text on top.
     pub fn render(&mut self, host: &mut impl Host) {
         if self.mem_delay > 0 {
             self.mem_delay -= 1;
@@ -126,7 +146,92 @@ impl Overlay {
             }
         }
         self.marker(host);
+        self.pois(host);
         self.overlay(host);
+    }
+
+    /// Draw the game's points of interest on the current submap: one icon
+    /// per entry, placed the way the stock dots are and clipped like them
+    /// (inside the radius; Chebyshev for the square frame). The icon is the
+    /// client's own art (textured quads borrowed from its UI sprites, scaled
+    /// so the part's larger side is the configured size) or, when that is
+    /// unavailable or not wanted, the patch's glyph. Locked entries (the
+    /// game's own verdict) are dimmed or hidden; exits can be hidden.
+    pub fn pois(&mut self, host: &mut impl Host) {
+        self.icons_last = IconsLast::default();
+        if !self.icons.enabled || !host.map_loaded() {
+            return;
+        }
+        let Some((zone, submap)) = host.current_map() else {
+            return;
+        };
+        self.icons_last.map = Some((zone, submap));
+        let Some(list) = host.poi_visible(zone, submap) else {
+            return;
+        };
+        self.icons_last.available = true;
+        self.icons_last.candidates = list.len() as u32;
+        let mm = host.minimap();
+        let ppu = effective_scale(host.frame().ppu);
+        let half = self.icons.size as f32 * ppu;
+        let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
+        let square = host.square_flag();
+        let mut verts = Vec::new();
+        for (e, unlocked) in &list {
+            let kind = e.kind();
+            if kind.is_exit() && !self.icons.show_exits {
+                continue;
+            }
+            if !unlocked && !self.icons.show_locked {
+                continue;
+            }
+            let Some(p) = mm.to_screen(e.map_px()) else {
+                continue;
+            };
+            let (dx, dy) = (p.0 - mm.center.0, p.1 - mm.center.1);
+            let dist = if square {
+                dx.abs().max(dy.abs())
+            } else {
+                (dx * dx + dy * dy).sqrt()
+            };
+            if !(dist <= mm.radius_px) {
+                continue;
+            }
+            self.icons_last.drawn += 1;
+            if self.icons.style == IconStyle::Game {
+                if let Some(art) = kind.icon().and_then(|i| host.icon_art(i)) {
+                    let (cx, cy) = art.center();
+                    let s = (2.0 * half) / art.width().max(art.height()).max(1.0);
+                    let diffuse = if *unlocked {
+                        0xffff_ffff
+                    } else {
+                        ICON_LOCKED_DIFFUSE
+                    };
+                    for q in art.quads.iter().filter(|q| q.texture != 0) {
+                        let v = |i: usize| TexVertex {
+                            x: p.0 + (q.corners[i].0 - cx) * s,
+                            y: p.1 + (q.corners[i].1 - cy) * s,
+                            color: diffuse,
+                            u: q.uv[i].0,
+                            v: q.uv[i].1,
+                        };
+                        // the game's strip order (0 1 2 3) as two triangles
+                        host.draw_textured(q.texture, &[v(0), v(1), v(2), v(2), v(1), v(3)]);
+                    }
+                    self.icons_last.art += 1;
+                    continue;
+                }
+            }
+            let c = if *unlocked {
+                color(kind)
+            } else {
+                locked_color(color(kind))
+            };
+            verts.extend(glyph_with_outline(kind, p, half, outline, c));
+        }
+        if !verts.is_empty() {
+            host.draw_triangles(&verts);
+        }
     }
 
     /// Draw the wide-scan tracking marker: a plus over the tracked target's
@@ -326,6 +431,13 @@ pub mod tests {
         pub map_view: Option<crate::menu::MapView>,
         pub diags: Vec<Diag>,
         pub tracking: Option<Tracking>,
+        pub current_map: Option<(u16, u32)>,
+        /// the game's points of interest with their availability
+        pub poi: Option<Vec<(crate::poi::Entry, bool)>>,
+        pub poi_queries: Vec<(u16, u32)>,
+        /// the client's icon art by icon id
+        pub icon_art: std::collections::HashMap<u8, crate::sprites::IconArt>,
+        pub textured: Vec<(u32, Vec<TexVertex>)>,
         pub minimap: Option<crate::marker::Minimap>,
         /// world (x, z, y) -> map px, as the stock transform would answer
         pub world_to_map: Option<WorldToMap>,
@@ -385,8 +497,25 @@ pub mod tests {
         fn minimap(&self) -> crate::marker::Minimap {
             self.minimap.expect("minimap")
         }
+        fn current_map(&self) -> Option<(u16, u32)> {
+            self.current_map
+        }
+        fn poi_visible(
+            &mut self,
+            zone: u16,
+            submap: u32,
+        ) -> Option<Vec<(crate::poi::Entry, bool)>> {
+            self.poi_queries.push((zone, submap));
+            self.poi.clone()
+        }
         fn draw_triangles(&mut self, verts: &[crate::marker::ColorVertex]) {
             self.triangles.push(verts.to_vec());
+        }
+        fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]) {
+            self.textured.push((texture, verts.to_vec()));
+        }
+        fn icon_art(&mut self, icon: u8) -> Option<crate::sprites::IconArt> {
+            self.icon_art.get(&icon).cloned()
         }
         fn widescan_tracking(&mut self) -> Option<Tracking> {
             self.tracking
@@ -772,14 +901,20 @@ pub mod tests {
         let ring = 248.0 * (1.0 - ROUND_INSETS[3]) * 0.5;
         assert!((ring - 105.0).abs() < 1e-3, "{ring}");
         let (x, y) = o.marker.screen;
-        assert!((x - 602.5).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
+        assert!(
+            (x - 602.5).abs() < 1e-3 && (y - 400.0).abs() < 1e-3,
+            "{x} {y}"
+        );
         // square frame: Chebyshev pinning onto the middle of the square
         // art's line
         let side = 248.0 * (1.0 - SQUARE_INSETS[3]) * 0.5 - 2.5;
         h.square = true;
         o.render(&mut h);
         let (x, y) = o.marker.screen;
-        assert!((x - (500.0 + side)).abs() < 1e-3 && (y - 400.0).abs() < 1e-3, "{x} {y}");
+        assert!(
+            (x - (500.0 + side)).abs() < 1e-3 && (y - 400.0).abs() < 1e-3,
+            "{x} {y}"
+        );
         // and reaches the corner on a diagonal
         h.tracking.as_mut().unwrap().x = -4670.0; // map y = 256 + 934 = 1190 -> +2020 px
         o.render(&mut h);
@@ -870,5 +1005,200 @@ pub mod tests {
         assert_eq!(h.diags, vec![Diag::MemNow]);
         o.render(&mut h);
         assert_eq!(h.diags.len(), 1);
+    }
+
+    // --- points of interest ------------------------------------------------
+
+    fn poi(kind: u16, submap: u8, x: f32, y: f32) -> crate::poi::Entry {
+        crate::poi::Entry {
+            id: 1,
+            kind,
+            zone: 230,
+            submap,
+            unlock: 0,
+            x: (x * 1000.0) as i32,
+            y: (y * 1000.0) as i32,
+        }
+    }
+
+    /// Icons on, player at map (300, 180), 2 screen px per map px, clip
+    /// radius 100 around the centre (224, 324).
+    fn with_icons() -> (Overlay, MockHost) {
+        let mut o = Overlay::default();
+        o.icons.enabled = true;
+        o.icons.size = 4;
+        let mut h = MockHost::typical();
+        h.minimap = Some(crate::marker::Minimap {
+            center: (224.0, 324.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (300.0 / 512.0, 180.0 / 512.0),
+            radius_px: 100.0,
+        });
+        h.current_map = Some((230, 1));
+        h.poi = Some(vec![
+            (poi(0, 1, 310.0, 175.0), true),  // home point, 20 px right 10 up
+            (poi(0, 1, 400.0, 180.0), true),  // 200 px away: clipped
+            (poi(2, 1, 305.0, 180.0), false), // locked survival guide
+            (poi(7, 1, 300.0, 185.0), true),  // an exit
+            (poi(6, 1, 340.0, 220.0), true),  // 80/80 px: in the square, out of the circle
+        ]);
+        (o, h)
+    }
+
+    #[test]
+    fn pois_need_the_feature_a_map_and_the_table() {
+        let (mut o, mut h) = with_icons();
+        o.icons.enabled = false;
+        o.pois(&mut h);
+        assert!(h.triangles.is_empty() && h.poi_queries.is_empty());
+        assert_eq!(o.icons_last, IconsLast::default());
+
+        let (mut o, mut h) = with_icons();
+        h.map_loaded = false;
+        o.pois(&mut h);
+        assert!(h.poi_queries.is_empty());
+
+        let (mut o, mut h) = with_icons();
+        h.current_map = None;
+        o.pois(&mut h);
+        assert!(h.poi_queries.is_empty() && o.icons_last.map.is_none());
+
+        let (mut o, mut h) = with_icons();
+        h.poi = None;
+        o.pois(&mut h);
+        assert_eq!(h.poi_queries, vec![(230, 1)]);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.icons_last.map, Some((230, 1)));
+        assert!(!o.icons_last.available);
+
+        // the render slot runs the pass
+        let (mut o, mut h) = with_icons();
+        o.render(&mut h);
+        assert_eq!(h.poi_queries, vec![(230, 1)]);
+        assert!(o.icons_last.drawn > 0);
+    }
+
+    #[test]
+    fn pois_are_placed_like_dots_clipped_and_filtered() {
+        let (mut o, mut h) = with_icons();
+        o.pois(&mut h);
+        assert!(o.icons_last.available);
+        assert_eq!(o.icons_last.candidates, 5);
+        assert_eq!(
+            o.icons_last.drawn, 3,
+            "clipped one and the out-of-circle one"
+        );
+        assert_eq!(h.triangles.len(), 1, "one batch");
+        let v = &h.triangles[0];
+        assert_eq!(v.len() % 3, 0);
+        // the home point glyph sits around (244, 314): 20 px right, 10 up
+        let hp = crate::icons::color(crate::poi::Kind::HomePoint);
+        let (x0, y0, x1, y1) = bbox(
+            &v.iter()
+                .copied()
+                .filter(|p| p.color == hp)
+                .collect::<Vec<_>>(),
+        );
+        assert!((x0 + x1) / 2.0 - 244.0 < 0.01 && ((y0 + y1) / 2.0 - 314.0).abs() < 0.01);
+        assert!(
+            (y1 - y0 - 8.0).abs() < 0.01,
+            "size 4 units at ppu 1 -> 8 px tall"
+        );
+        // the locked guide is dimmed
+        let sg = crate::icons::locked_color(crate::icons::color(crate::poi::Kind::SurvivalGuide));
+        assert!(v.iter().any(|p| p.color == sg));
+        assert!(!v
+            .iter()
+            .any(|p| p.color == crate::icons::color(crate::poi::Kind::SurvivalGuide)));
+
+        // hide locked and exits
+        let (mut o, mut h) = with_icons();
+        o.icons.show_locked = false;
+        o.icons.show_exits = false;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 1);
+
+        // the square frame clips by Chebyshev distance: the maw at 80/80 shows
+        let (mut o, mut h) = with_icons();
+        h.square = true;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 4);
+
+        // sizes scale with the pixels per unit
+        let (mut o, mut h) = with_icons();
+        h.frame.as_mut().unwrap().ppu = 2.0;
+        o.pois(&mut h);
+        let v = &h.triangles[0];
+        let (_, y0, _, y1) = bbox(
+            &v.iter()
+                .copied()
+                .filter(|p| p.color == hp)
+                .collect::<Vec<_>>(),
+        );
+        assert!((y1 - y0 - 16.0).abs() < 0.01);
+    }
+
+    /// A 16x16 part with one sprite covering it, at texture (0.25..0.5).
+    fn art16() -> crate::sprites::IconArt {
+        crate::sprites::IconArt {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 16.0,
+            y1: 16.0,
+            quads: vec![crate::sprites::SpriteQuad {
+                name: *b"menuicon\0\0\0\0\0\0\0\0",
+                node: 1,
+                texture: 0xabc,
+                corners: [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0), (16.0, 16.0)],
+                uv: [(0.25, 0.25), (0.5, 0.25), (0.25, 0.5), (0.5, 0.5)],
+            }],
+        }
+    }
+
+    #[test]
+    fn pois_use_the_clients_art_when_it_resolves() {
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16()); // home points only
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 3);
+        assert_eq!(o.icons_last.art, 1, "the visible home point");
+        assert_eq!(h.textured.len(), 1);
+        let (tex, v) = &h.textured[0];
+        assert_eq!(*tex, 0xabc);
+        assert_eq!(v.len(), 6);
+        // size 4 units -> 8 px for the 16-unit part, centred on (244, 314)
+        let (x0, y0, x1, y1) = v.iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |(a, b, c, d), p| (a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y)),
+        );
+        assert!((x0 - 240.0).abs() < 0.01 && (x1 - 248.0).abs() < 0.01);
+        assert!((y0 - 310.0).abs() < 0.01 && (y1 - 318.0).abs() < 0.01);
+        assert!(v.iter().all(|p| p.color == 0xffff_ffff));
+        assert_eq!((v[0].u, v[0].v), (0.25, 0.25));
+        assert_eq!((v[5].u, v[5].v), (0.5, 0.5));
+        // the others still got glyphs
+        assert_eq!(h.triangles.len(), 1);
+        let hp = crate::icons::color(crate::poi::Kind::HomePoint);
+        assert!(!h.triangles[0].iter().any(|p| p.color == hp));
+
+        // locked art is dimmed
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0d, art16()); // the locked survival guide
+        o.pois(&mut h);
+        assert_eq!(h.textured.len(), 1);
+        assert!(h.textured[0]
+            .1
+            .iter()
+            .all(|p| p.color == ICON_LOCKED_DIFFUSE));
+
+        // the glyph style ignores the art
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16());
+        o.icons.style = IconStyle::Glyph;
+        o.pois(&mut h);
+        assert!(h.textured.is_empty());
+        assert_eq!(o.icons_last.art, 0);
+        assert_eq!(o.icons_last.drawn, 3);
     }
 }

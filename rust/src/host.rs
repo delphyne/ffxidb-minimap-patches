@@ -5,6 +5,8 @@
 
 use crate::layout::Frame;
 use crate::marker::{ColorVertex, Minimap};
+use crate::poi::Entry;
+use crate::sprites::IconArt;
 use crate::widescan::Tracking;
 
 /// Appearance of the overlay element (pushed with `el_apply_style`).
@@ -16,6 +18,17 @@ pub struct Style {
     pub text_color: u32,
     pub bg_color: u32,
     pub bg_border: f32,
+}
+
+/// One screen-space vertex of a textured triangle (ARGB diffuse, texture
+/// coordinates), as `FVF_XYZRHW_DIFFUSE_TEX1` lays it out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexVertex {
+    pub x: f32,
+    pub y: f32,
+    pub color: u32,
+    pub u: f32,
+    pub v: f32,
 }
 
 /// Diagnostic subcommands that need the real process (memory scans, dumps).
@@ -43,6 +56,8 @@ pub enum Diag {
     WatchStop,
     /// `track debug`: the wide-scan addresses, the raw struct, the marker.
     Track,
+    /// `icons debug`: the point-of-interest addresses, table state, entries.
+    Icons,
 }
 
 pub trait Host {
@@ -64,11 +79,29 @@ pub trait Host {
     fn map_pos_of_world(&self, world: [f32; 3]) -> Option<(f32, f32)>;
     /// The minimap's view this frame (centre, scale, clip radius).
     fn minimap(&self) -> Minimap;
+    /// The zone id and submap index the plugin's map is showing (what
+    /// UpdateImpl stored), None before the first map load.
+    fn current_map(&self) -> Option<(u16, u32)>;
 
     // --- drawing on the minimap --------------------------------------------
     /// Draw a solid-colour triangle list (3 vertices per triangle) in screen
     /// px on top of what RenderImpl drew.
     fn draw_triangles(&mut self, verts: &[ColorVertex]);
+    /// Draw a textured triangle list with `texture` bound (the texture
+    /// modulated by the diffuse colour), same place and time.
+    fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]);
+    /// The client's own art for a map icon id, textures resolved for this
+    /// frame; None when the client build is not matched, the icon has no
+    /// part, or no texture is loaded for it.
+    fn icon_art(&mut self, icon: u8) -> Option<IconArt>;
+
+    // --- the game's map points of interest ---------------------------------
+    /// The game's points of interest on `submap` of `zone`, each with the
+    /// game's own "available" verdict (registered home point, read guide),
+    /// fetched from the client's zone resources. None when the client build
+    /// is not matched or there is no game state yet; the list may still be
+    /// filling for a few frames after a zone change.
+    fn poi_visible(&mut self, zone: u16, submap: u32) -> Option<Vec<(Entry, bool)>>;
 
     // --- the game's wide-scan tracking state -------------------------------
     /// The tracking struct, or None when it cannot be found (client build

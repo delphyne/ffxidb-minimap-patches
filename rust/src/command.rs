@@ -8,7 +8,9 @@ use crate::host::{Diag, Host};
 use crate::mapcal::{Outcome, Sample};
 use crate::overlay::Overlay;
 use crate::parse::{ieq, parse_bool, parse_cell, parse_hex, parse_uint};
-use crate::settings::{Block, Coords, Track, KEYS, TRACK_KEYS, T_ENABLED};
+use crate::settings::{
+    Block, Coords, Icons, Track, ICONS_KEYS, I_ENABLED, KEYS, TRACK_KEYS, T_ENABLED,
+};
 
 /// Longest joined value accepted (the cave's buffer size, kept for parity).
 pub const MAX_VALUE_LEN: usize = 78;
@@ -29,6 +31,9 @@ pub const MSG_CAL_DONE: &str = "FFXIDB: mapcal done, map image rect (MapX MapY M
 pub const MSG_TRACK_HEADER: &str = "FFXIDB track (wide-scan marker):";
 pub const MSG_TRACK_UNKNOWN: &str = "FFXIDB: track usage: 'track' lists, 'track on|off' toggles, 'track <setting> [<value>]' with enabled, color, size; 'track debug'.";
 pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
+pub const MSG_ICONS_HEADER: &str = "FFXIDB icons (map points of interest):";
+pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style; 'icons debug'.";
+pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
 pub const MSG_NO_ART: &str = "FFXIDB: square frame art is not built into ffxidb_rs.dll (build it with FFXIDB_ART_DIR); the frame stays round.";
 
 /// Tokens after the setting name, joined with single spaces and capped.
@@ -62,6 +67,10 @@ impl Overlay {
         }
         if ieq(cmd, b"track") || ieq(cmd, b"tr") {
             self.track_command(host, &tokens[1..]);
+            return true;
+        }
+        if ieq(cmd, b"icons") || ieq(cmd, b"ic") {
+            self.icons_command(host, &tokens[1..]);
             return true;
         }
         if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
@@ -166,7 +175,11 @@ impl Overlay {
     }
 
     fn show_track_line(&self, host: &mut impl Host, idx: usize) {
-        host.print(&format!("  {}: {}", TRACK_KEYS[idx], self.track.format(idx)));
+        host.print(&format!(
+            "  {}: {}",
+            TRACK_KEYS[idx],
+            self.track.format(idx)
+        ));
     }
 
     /// `track [on|off | <setting> [<value>] | debug]`
@@ -200,6 +213,47 @@ impl Overlay {
             return;
         }
         host.print(MSG_TRACK_UNKNOWN);
+    }
+
+    fn show_icons_line(&self, host: &mut impl Host, idx: usize) {
+        host.print(&format!(
+            "  {}: {}",
+            ICONS_KEYS[idx],
+            self.icons.format(idx)
+        ));
+    }
+
+    /// `icons [on|off | <setting> [<value>] | debug]`
+    fn icons_command(&mut self, host: &mut impl Host, args: &[Vec<u8>]) {
+        let Some(name) = args.first() else {
+            host.print(MSG_ICONS_HEADER);
+            for i in 0..ICONS_KEYS.len() {
+                self.show_icons_line(host, i);
+            }
+            return;
+        };
+        if let Some(on) = parse_bool(name) {
+            self.icons.enabled = on;
+            host.save_settings();
+            self.show_icons_line(host, I_ENABLED);
+            return;
+        }
+        if let Some(idx) = Icons::find_key(name) {
+            if args.len() > 1 {
+                if self.icons.set(idx, &join_value(&args[1..])).is_err() {
+                    host.print(MSG_ICONS_BAD);
+                    return;
+                }
+                host.save_settings();
+            }
+            self.show_icons_line(host, idx);
+            return;
+        }
+        if ieq(name, b"debug") {
+            host.diagnostic(Diag::Icons, &*self);
+            return;
+        }
+        host.print(MSG_ICONS_UNKNOWN);
     }
 
     /// `coords mapcal [<L-N> | reset]`
@@ -505,5 +559,35 @@ mod tests {
         o.handle_command(&mut h, &toks("co mapcal A-2"));
         assert_eq!(h.printed.last().unwrap(), MSG_CAL_CLOSE);
         assert_eq!(h.saves, 0);
+    }
+
+    #[test]
+    fn icons_lists_toggles_sets_and_reports() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        assert!(o.handle_command(&mut h, &toks("icons")));
+        assert_eq!(h.printed.len(), 1 + ICONS_KEYS.len());
+        assert_eq!(h.printed[0], MSG_ICONS_HEADER);
+        assert!(o.handle_command(&mut h, &toks("ic on")));
+        assert!(o.icons.enabled);
+        assert_eq!(h.saves, 1);
+        assert!(o.handle_command(&mut h, &toks("icons size 9")));
+        assert_eq!(o.icons.size, 9);
+        assert_eq!(h.saves, 2);
+        assert_eq!(h.printed.last().unwrap(), "  Size: 9");
+        assert!(o.handle_command(&mut h, &toks("icons size 99")));
+        assert_eq!(o.icons.size, 9);
+        assert_eq!(h.saves, 2);
+        assert_eq!(h.printed.last().unwrap(), MSG_ICONS_BAD);
+        assert!(o.handle_command(&mut h, &toks("icons showexits false")));
+        assert!(!o.icons.show_exits);
+        assert!(o.handle_command(&mut h, &toks("icons ShowLocked")));
+        assert_eq!(h.printed.last().unwrap(), "  ShowLocked: true");
+        assert!(o.handle_command(&mut h, &toks("icons debug")));
+        assert_eq!(h.diags.last(), Some(&Diag::Icons));
+        assert!(o.handle_command(&mut h, &toks("icons bogus")));
+        assert_eq!(h.printed.last().unwrap(), MSG_ICONS_UNKNOWN);
+        assert!(o.handle_command(&mut h, &toks("icons off")));
+        assert!(!o.icons.enabled);
     }
 }

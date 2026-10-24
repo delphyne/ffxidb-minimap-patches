@@ -24,6 +24,7 @@ pub mod this {
     pub const MASK_SPRITE: u32 = 0x0dc; // 11-dword sprite; dword 0 = texture
     pub const FRAME_SPRITE: u32 = 0x108;
     pub const TEX_FACTORY: u32 = 0x210; // POINTER to a holder {[0] factory, [8] device}
+    pub const SUBMAP: u32 = 0x22c; // u32, the player's current submap index (UpdateImpl stores it)
     pub const CORE: u32 = 0x230; // core/render context
     pub const MAP_LOADED: u32 = 0x238; // byte
     pub const CORE_UNLOAD: u32 = 0x378; // the copy of the core pointer OnUnload uses
@@ -37,6 +38,7 @@ pub mod core {
     pub const MAP_DATA: u32 = 0x10; // `this` for FUN_map_coords
     pub const ENTITY_ARRAY: u32 = 0x24; // u32[0x900] entity pointers
     pub const PLAYER: u32 = 0x2c; // -> struct whose +4 is the player's index
+    pub const ZONE_INFO: u32 = 0x40; // -> struct whose +2 is the current zone id (u16)
     pub const SETTINGS_TREE: u32 = 0xb8;
 }
 
@@ -116,14 +118,20 @@ pub mod device {
     pub const SET_FVF: u32 = 0x130; // (dev, D3DFVF_*)
 
     pub const FVF_XYZRHW_DIFFUSE: u32 = 0x44;
+    pub const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144; // what the stock dots and the game's sprites use
     pub const VERTEX_STRIDE: u32 = 20; // x y z rhw (f32) + diffuse (u32)
+    pub const TEX_VERTEX_STRIDE: u32 = 28; // + u v (f32)
     pub const PT_TRIANGLELIST: u32 = 4;
     pub const TSS_COLOROP: u32 = 1;
     pub const TSS_COLORARG1: u32 = 2;
+    pub const TSS_COLORARG2: u32 = 3;
     pub const TSS_ALPHAOP: u32 = 4;
     pub const TSS_ALPHAARG1: u32 = 5;
+    pub const TSS_ALPHAARG2: u32 = 6;
     pub const TOP_SELECTARG1: u32 = 2;
+    pub const TOP_MODULATE: u32 = 4;
     pub const TA_DIFFUSE: u32 = 0;
+    pub const TA_TEXTURE: u32 = 2;
 }
 
 /// FFXiMain's wide-scan tracking state (docs/plugin-internals.md, "Wide scan").
@@ -144,6 +152,137 @@ pub mod widescan {
     pub const LEVEL: u32 = 0x12; // u8, 0 = no data yet
     pub const STATUS_TRACKING: u32 = 1;
     pub const SIZE: u32 = 0x18;
+}
+
+/// FFXiMain's map points of interest (home points, survival guides, waypoints,
+/// maws, zone lines ...; docs/plugin-internals.md "Map points of interest").
+/// The full-screen map window fills a 20-page table from the zone's resources
+/// `BASE_ID + page` through the game's resource lookup; the patch does the
+/// same, with every address decoded from a signature on that loader.
+pub mod poi {
+    /// The page loop of the map window's loader (`FUN_0bed9420` in the
+    /// 2026-10-22 image, RVA `0x1f9437..`): `mov eax,[ebx+6bc]; test; jz;
+    /// call ready; test; jz; mov eax,[ebx+6b8]; xor ecx; xor esi; ...;
+    /// mov ebp,1; shl ebp,cl; test ebp,eax; jnz; add ecx,BASE_ID; push ecx;
+    /// mov ecx,[MGR]; call lookup; test eax; jz; mov eax,[eax+DATA]`.
+    pub const LOADER_SIG: &str = "8B83????????85C00F84????????E8????????85C00F84????????8B83????????33C933F6894424??894C24??897424??8B83????????BD01000000D3E585C575??81C1????????518B0D????????E8????????85C074??8B80????????";
+    pub const SIG_READY_REL: usize = 15; // rel32 of `call ready`; next ip at +19
+    pub const SIG_READY_NEXT: usize = 19;
+    pub const SIG_BASE_ID: usize = 68; // imm32 of `add ecx, BASE_ID`
+    pub const SIG_MGR: usize = 75; // imm32 of `mov ecx, [MGR]`
+    pub const SIG_LOOKUP_REL: usize = 80; // rel32 of `call lookup`; next ip at +84
+    pub const SIG_LOOKUP_NEXT: usize = 84;
+    pub const SIG_DATA: usize = 90; // disp32 of `mov eax, [eax+DATA]`
+    pub const SIG_LEN: usize = 94;
+    /// The ready routine (`FUN_0bd79210`): `mov al,[FLAG]; and al,MASK; neg
+    /// al; sbb eax,eax; and eax,BLOCK; ret` -> the game-state block that also
+    /// holds the per-kind "unlocked" bitmaps, or 0 when not ready.
+    pub const READY_HEAD: [u8; 1] = [0xa0];
+    pub const READY_FLAG: usize = 1; // imm32
+    pub const READY_AND: usize = 5; // 0x24, mask byte follows
+    pub const READY_MASK: usize = 6;
+    pub const READY_MID: [u8; 5] = [0xf6, 0xd8, 0x1b, 0xc0, 0x25];
+    pub const READY_MID_AT: usize = 7;
+    pub const READY_BLOCK: usize = 12; // imm32
+    pub const READY_RET: usize = 16; // 0xc3
+    pub const READY_LEN: usize = 17;
+
+    pub const PAGES: u32 = 20;
+    pub const PAGE_SIZE: usize = 0x280;
+    pub const ENTRY_SIZE: usize = 0x14;
+    pub const ENTRIES_PER_PAGE: usize = PAGE_SIZE / ENTRY_SIZE; // 32
+    /// Entry layout.
+    pub const E_ID: usize = 0x00; // u16
+    pub const E_KIND: usize = 0x02; // u16, see `poi::Kind`
+    pub const E_ZONE: usize = 0x04; // u16, 0 = empty slot
+    pub const E_SUBMAP: usize = 0x06; // u8
+    pub const E_UNLOCK: usize = 0x07; // u8, bit index into the kind's unlocked bitmap
+    pub const E_X: usize = 0x08; // i32, map px * 1000
+    pub const E_Y: usize = 0x0c; // i32
+    pub const COORD_SCALE: f32 = 0.001;
+    /// Offsets of the per-kind "unlocked" bitmaps inside the ready block
+    /// (`FUN_0beabc70..FUN_0beabdb0`: `test [block+off+id/32*4], 1<<(id%32)`),
+    /// for kinds 0, 1, 2, 3, 9, 10 in that order (the map window's switch);
+    /// the other kinds are always shown.
+    pub const UNLOCK_OFFSETS: [u32; 6] = [0x00, 0x30, 0x10, 0x20, 0x34, 0x38];
+}
+
+/// The game's UI sprites, from which the map icons are borrowed
+/// (docs/plugin-internals.md "Map icon art"). The map window picks its 20
+/// icon parts out of a global sprite-part group through an index table;
+/// each part is a list of sprites, each sprite names its texture and holds
+/// four textured vertices.
+pub mod sprites {
+    /// The map view's part setup (`FUN_0bed8549..` in the 2026-10-22 image):
+    /// `push 2; call parts_of_group; lea edi,[esi+114]; add esp,4;
+    /// mov ecx,INDEX_TABLE; mov edx,edi; L: movsx ebx,[ecx]; mov ebp,[eax];
+    /// add ecx,2; add edx,4; cmp ecx,INDEX_END; mov ebx,[ebp+ebx*4];
+    /// mov [edx-4],ebx; jl L; push 2; mov [esi+84],edi; mov word [esi+74],14`.
+    pub const VIEW_SETUP_SIG: &str = "6A02E8????????8DBE????????83C404B9????????8BD70FBF198B2883C10283C20481F9????????8B5C9D00895AFC7CE66A0289BE8400000066C746741400";
+    pub const VS_GROUP: usize = 1; // the `push imm8`
+    pub const VS_CALL_REL: usize = 3; // rel32 of `call parts_of_group`; next ip at +7
+    pub const VS_CALL_NEXT: usize = 7;
+    pub const VS_INDEX_TABLE: usize = 17; // imm32 of `mov ecx, table`
+    pub const VS_INDEX_END: usize = 36; // imm32 of `cmp ecx, end`
+    pub const VS_COUNT: usize = 61; // the u16 stored to +0x74
+    pub const VS_LEN: usize = 63;
+    /// `parts_of_group(n)` (`FUN_0bea8c30`): `mov eax,[esp+4]; test eax,eax;
+    /// jl; cmp eax,COUNT; jge; mov eax,[eax*4+TABLE]; ret; xor eax,eax; ret`.
+    /// The table entry is a pointer to a struct whose first dword is the
+    /// group's array of part pointers.
+    pub const ACCESSOR_HEAD: [u8; 16] = [
+        0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x7c, 0x0d, 0x83, 0xf8, 0x12, 0x7d, 0x08, 0x8b, 0x04,
+        0x85,
+    ];
+    pub const AC_GROUPS: usize = 10; // the imm8 group count (compared, so keep as a check)
+    pub const AC_TABLE: usize = 16; // imm32
+    pub const AC_RET: usize = 20; // 0xc3
+    pub const AC_LEN: usize = 21;
+
+    /// The sprite draw prologue (`FUN_0bdfe980`): `sub esp,44; push esi; push
+    /// edi; mov edi,ecx; mov eax,[edi+4c]; test; jnz; lea esi,[edi+32]; push
+    /// esi; call strlwr; add esp,4; lea ecx,[esp+c]; push esi; call copy16;
+    /// mov ecx,[TEX_MGR]; lea eax,[esp+c]; push eax; call find; test eax;
+    /// mov [edi+4c],eax`.
+    pub const SPRITE_DRAW_SIG: &str = "83EC4456578BF98B474C85C075338D773256E8????????83C4048D4C240C56E8????????8B0D????????8D44240C50E8????????85C089474C";
+    pub const SD_NODE_OFF: usize = 9; // imm8: the sprite's texture-node field (0x4c)
+    pub const SD_NAME_OFF: usize = 16; // imm8: the sprite's texture-name field (0x32)
+    pub const SD_TEX_MGR: usize = 38; // imm32: address of the texture manager pointer
+    pub const SD_LEN: usize = 57;
+
+    // Sprite part (a group of sprites): list head, count, extent.
+    pub const PART_LIST: u32 = 0x04; // first list node
+    pub const PART_COUNT: u32 = 0x14; // i32
+    pub const PART_X0: u32 = 0x20; // i16 extent
+    pub const PART_X1: u32 = 0x22;
+    pub const PART_Y0: u32 = 0x24;
+    pub const PART_Y1: u32 = 0x26;
+    // List node (the engine's generic list, as the menu list): next, item, dead.
+    pub const NODE_NEXT: u32 = 0x00;
+    pub const NODE_ITEM: u32 = 0x10;
+    pub const NODE_DEAD: u32 = 0x14; // byte
+    pub const MAX_SPRITES: usize = 16;
+    // Sprite: texture name, lazily resolved texture node, four vertices
+    // (XYZRHW|DIFFUSE|TEX1, 0x1c bytes), corner offsets.
+    pub const SPRITE_NAME: u32 = 0x32; // 16 bytes, lower-cased before lookup
+    pub const SPRITE_NODE: u32 = 0x4c;
+    pub const SPRITE_VERTS: u32 = 0x50;
+    pub const VERT_STRIDE: u32 = 0x1c;
+    pub const VERT_U: u32 = 0x14;
+    pub const VERT_V: u32 = 0x18;
+    pub const SPRITE_XS: u32 = 0xc0; // 4 × i16
+    pub const SPRITE_YS: u32 = 0xc8; // 4 × i16
+    pub const NAME_LEN: usize = 16;
+    // Texture manager (`[TEX_MGR]`): list head at +8; node: name, flags
+    // (bit 3 = dead), next, the Direct3D texture (and an alternate).
+    pub const TEX_LIST_HEAD: u32 = 0x08;
+    pub const TEX_NAME: u32 = 0x0c;
+    pub const TEX_FLAGS: u32 = 0x2c;
+    pub const TEX_DEAD_BIT: u32 = 1 << 3;
+    pub const TEX_NEXT: u32 = 0x38;
+    pub const TEX_TEXTURE: u32 = 0x40;
+    pub const TEX_TEXTURE_ALT: u32 = 0x44;
+    pub const MAX_TEXTURES: usize = 8192;
 }
 
 /// Texture factory / decoder vtables (stdcall, object first).
@@ -204,6 +343,12 @@ pub const FRAME_LINE_HALF: f32 = 2.5 / 248.0;
 /// the dark outline width, in minimap units (scaled by `PPU` like the dots).
 pub const PLUS_THICK_RATIO: f32 = 0.25;
 pub const PLUS_OUTLINE_UNITS: f32 = 1.0;
+
+/// Point-of-interest glyphs: the dark outline width, minimap units.
+pub const ICON_OUTLINE_UNITS: f32 = 1.0;
+/// Diffuse colour the client's icon art is modulated with when the point is
+/// locked (dim and translucent); unlocked art uses opaque white.
+pub const ICON_LOCKED_DIFFUSE: u32 = 0x9090_9090;
 
 /// Overlay constants.
 pub const OVERLAY_ELEMENT: &str = "__FFXIDB_COORDS__";

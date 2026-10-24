@@ -29,6 +29,7 @@ pub fn run(host: &mut RealHost, what: Diag, ov: &Overlay) {
         Diag::WatchTick => watch::tick(host),
         Diag::WatchStop => watch::stop(host),
         Diag::Track => track(host, ov),
+        Diag::Icons => icons(host, ov),
     }
 }
 
@@ -38,7 +39,11 @@ fn track(host: &mut RealHost, ov: &Overlay) {
     let img = module_base("FFXiMain.dll");
     let ws = host.glue.ws;
     let (ptr, off) = ws.addrs.map_or((0, 0), |a| (a.state_ptr, a.offset));
-    let state = if ptr != 0 && readable(ptr, 4) { rd32(ptr) } else { 0 };
+    let state = if ptr != 0 && readable(ptr, 4) {
+        rd32(ptr)
+    } else {
+        0
+    };
     host.print(&format!(
         "tr dbg: ffximain checked stateptr off state: {}",
         line(&[img, ws.checked as u32, ptr, off, state])
@@ -46,7 +51,10 @@ fn track(host: &mut RealHost, ov: &Overlay) {
     if state != 0 && readable(state + off, crate::offsets::widescan::SIZE) {
         let t = state + off;
         let v: Vec<u32> = (0..6).map(|i| rd32(t + i * 4)).collect();
-        host.print(&format!("tr dbg: struct status x z y idx/lvl +14: {}", line(&v)));
+        host.print(&format!(
+            "tr dbg: struct status x z y idx/lvl +14: {}",
+            line(&v)
+        ));
     }
     let m = &ov.marker;
     let (mx, my) = m.map.unwrap_or((f32::NAN, f32::NAN));
@@ -77,6 +85,105 @@ fn track(host: &mut RealHost, ov: &Overlay) {
             rd32(host.this + fld::PPU),
         ])
     ));
+}
+
+/// `icons debug`: where the point-of-interest loader was found, the table
+/// for the current zone, and the first entries on the current submap.
+fn icons(host: &mut RealHost, ov: &Overlay) {
+    let img = module_base("FFXiMain.dll");
+    let st = host.glue.poi.clone();
+    let a = st.addrs.unwrap_or_default();
+    host.print(&format!(
+        "ic dbg: ffximain checked lookup mgr baseid dataoff flag mask block: {}",
+        line(&[
+            img,
+            st.checked as u32,
+            a.lookup_fn,
+            a.mgr_ptr,
+            a.base_id,
+            a.data_off,
+            a.flag_addr,
+            a.flag_mask as u32,
+            a.block,
+        ])
+    ));
+    let (zone, submap) = host.current_map().unwrap_or((0, 0xffff_ffff));
+    let (tz, pages, n) = st.table.as_ref().map_or((0, 0, 0), |t| {
+        (t.zone as u32, t.pages, t.entries.len() as u32)
+    });
+    let l = ov.icons_last;
+    host.print(&format!(
+        "ic dbg: on zone submap tzone pages entries avail cand drawn: {}",
+        line(&[
+            ov.icons.enabled as u32,
+            zone as u32,
+            submap,
+            tz,
+            pages,
+            n,
+            l.available as u32,
+            l.candidates,
+            l.drawn,
+        ])
+    ));
+    let sp = host.glue.art.clone();
+    let sa = sp.addrs.unwrap_or_default();
+    host.print(&format!(
+        "ic dbg: art checked groups group idxtable n texmgr: {}",
+        line(&[
+            sp.checked as u32,
+            sa.groups_table,
+            sa.group,
+            sa.index_table,
+            sa.index_count,
+            sa.tex_mgr_ptr,
+        ])
+    ));
+    for icon in 0x0cu8..=0x13 {
+        match host.icon_art(icon) {
+            Some(a) => {
+                let q = &a.quads[0];
+                host.print(&format!(
+                    "ic dbg: icon {:02x} {} box quads tex c3 uv0: {}",
+                    icon,
+                    String::from_utf8_lossy(&q.name).trim_end_matches('\0'),
+                    line(&[
+                        a.x0 as i32 as u32,
+                        a.y0 as i32 as u32,
+                        a.x1 as i32 as u32,
+                        a.y1 as i32 as u32,
+                        a.quads.len() as u32,
+                        q.texture,
+                        q.corners[3].0 as i32 as u32,
+                        q.corners[3].1 as i32 as u32,
+                        q.uv[0].0.to_bits(),
+                        q.uv[0].1.to_bits(),
+                    ])
+                ));
+            }
+            None => host.print(&format!("ic dbg: icon {icon:02x}: no art")),
+        }
+    }
+    if let Some(t) = &st.table {
+        let block = st.block(&RealMem).unwrap_or(0);
+        for e in t.on(zone, submap).take(10) {
+            let unlocked = block != 0 && e.unlocked(&RealMem, block);
+            host.print(&format!(
+                "ic dbg: {} id kind zone sub unlock x y ok: {}",
+                e.kind().name(),
+                line(&[
+                    e.id as u32,
+                    e.kind as u32,
+                    e.zone as u32,
+                    e.submap as u32,
+                    e.unlock as u32,
+                    e.x as u32,
+                    e.y as u32,
+                    unlocked as u32,
+                ])
+            ));
+        }
+    }
 }
 
 fn hx(v: u32) -> String {
@@ -480,7 +587,11 @@ mod watch {
             self.w("");
             self.w(&format!(
                 "open obj hdr base mouse: {}{}{}{} {}",
-                hx(obj), hx(hdr), hx(base), mouse.0, mouse.1
+                hx(obj),
+                hx(hdr),
+                hx(base),
+                mouse.0,
+                mouse.1
             ));
             self.dump("obj", obj, OBJ_LEN);
             if hdr != 0 {
@@ -542,7 +653,10 @@ mod watch {
                     let (a, b) = (dword(&self.targets[i].snap, o), dword(&now, o));
                     if a != b {
                         parts.push(format!("[{i}]+{:02X} {:08X}->{:08X}", o, a, b));
-                        *self.changed.entry(((i as u32 + 1) << 16) | o as u32).or_insert(0) += 1;
+                        *self
+                            .changed
+                            .entry(((i as u32 + 1) << 16) | o as u32)
+                            .or_insert(0) += 1;
                         let _ = off;
                     }
                 }
@@ -576,7 +690,11 @@ mod watch {
             };
             self.w(&format!(
                 "dwell f{} m {} {} player {} view {}",
-                self.frame, mouse.0, mouse.1, player, floats.join(" ")
+                self.frame,
+                mouse.0,
+                mouse.1,
+                player,
+                floats.join(" ")
             ));
         }
 
@@ -591,7 +709,10 @@ mod watch {
                     summary.push(format!("[{i}]+{:02X}x{}", k & 0xffff, c));
                 }
             }
-            self.w(&format!("close after f{}: {} offsets changed", self.frame, n));
+            self.w(&format!(
+                "close after f{}: {} offsets changed",
+                self.frame, n
+            ));
             for chunk in summary.chunks(10) {
                 self.w(&format!("changed: {}", chunk.join(" ")));
             }
@@ -625,7 +746,10 @@ mod watch {
             }
             st.w("=== watch stop ===");
             st.close_file();
-            host.print(&format!("FFXIDB: coords watch: {} lines in {WATCH_PATH}", st.lines));
+            host.print(&format!(
+                "FFXIDB: coords watch: {} lines in {WATCH_PATH}",
+                st.lines
+            ));
         }
     }
 
@@ -644,12 +768,18 @@ mod watch {
         match (menu, st.obj) {
             (Some(m), 0) => {
                 st.open(m, base, mouse);
-                host.print(&format!("FFXIDB: coords watch: map open, object {}logging.", hx(m)));
+                host.print(&format!(
+                    "FFXIDB: coords watch: map open, object {}logging.",
+                    hx(m)
+                ));
             }
             (Some(m), o) if m != o => {
                 st.close();
                 st.open(m, base, mouse);
-                host.print(&format!("FFXIDB: coords watch: new map object {}logging.", hx(m)));
+                host.print(&format!(
+                    "FFXIDB: coords watch: new map object {}logging.",
+                    hx(m)
+                ));
             }
             (Some(_), _) => {
                 st.frame += 1;

@@ -7,6 +7,33 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-23, later: the icons now use the client's own art.** The map
+window draws its icons from a global UI sprite group (`sprites.rs`,
+plugin-internals.md "Map icon art"); the patch reads the part for each
+icon id and binds the game's texture with the sprite's UVs. In game, after
+`icons on`, `icons debug` lists one line per icon id `0c..13`: `no art`
+means the part or its texture was not found (then the glyphs are drawn);
+check that first with the map never opened in the session, then after
+opening it once. `icons style glyph` switches back to the shapes.
+
+**2026-10-23: map points of interest (`//ffxidb icons`) added, not yet run
+in game.** The icons the game's full-screen map draws (home points,
+guides, waypoints, maws, exits) come from per-zone client resources; the
+map window fetches them through the game's resource lookup and the patch
+now does the same (`rust/src/poi.rs`, `icons.rs`; everything decoded from
+one signature on the window's page loop, see plugin-internals.md "Map
+points of interest"). Reuses the `render` slot, a third settings block
+`<Icons>`, API version unchanged; only `ffxidb_rs.dll` and the help text
+changed. Both DLLs are built and installed in the Lumoria prefix. First
+in-game check: `//ffxidb icons on`, then `//ffxidb icons debug`: the first
+line must show non-zero addresses (signature matched), the second a
+non-zero `pages`/`entries` count after a moment, then compare glyph
+positions with the full map (`showexits false` to declutter). If the
+glyphs are offset or scaled wrong, the entry coordinates are not in the
+plugin's map-pixel space; the raw `x y` in the debug lines against a known
+home point's map pixel will say by how much. The tracking marker from the
+22nd is still unverified in game too.
+
 **2026-10-22, late: wide-scan tracking marker added, not yet run in game.**
 Separate feature (`//ffxidb track`, `<Track>` block, `rust/src/widescan.rs`,
 `sig.rs`, `marker.rs`), reusing the `render` slot — no new hook, API version
