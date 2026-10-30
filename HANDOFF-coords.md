@@ -7,6 +7,63 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-30, the full map verified in game (size, pan, zoom), then
+closing it from the keyboard and a gamepad, built, not re-run.** Escape
+(`<Full> CloseKey`, DirectInput code) closes it through a new `OnKey`
+override: the patcher's first `ptr` hook rewrites the FfxiDB vtable slot
+`+0x78` to `cave_key` → the `key` slot (API v3). The gamepad reads the
+game's own logical-button mask (plugin-internals.md "Gamepad"); the
+cancel bit is not known statically, so `full pad` prints the index of
+each press and `full cancelbutton <index>` sets it. To check: Escape
+closes the map and the game does not also react to it; `full pad` prints
+a bit when a pad button is pressed; `full debug` shows `pad checked 1`
+and a non-zero `stateptr`/`obj`.
+
+**2026-10-29, second run of the full map, three fixes, not re-run:** the
+map opened off-centre (the view was centred on the player; now on the map
+image, `full center`/`full player`), everything on it was 7× too big (the
+pixels per unit had been raised; now the quad grows in units at the stock
+scale), and the icon art was half transparent (the game draws sprites with
+MODULATE2X; now the same, plus `icons opacity <0..100>`).
+
+**2026-10-29, crash on `//unload` with the full map on, fixed.** OnUnload
+is a virtual override and gets the *plugin object*, not the minimap state
+(which sits 0x148 bytes in; plugin-internals.md "Plugin SDK"); the unload
+slot treated it as the state, so `full_exit`'s view restore wrote floats
+over the plugin object's vtable and core pointer, and the label deletion
+that followed faulted on `[[P+0x378]+4]` = the frame's Y. The slot now
+adds 0x148 and deletes the label through `M+0x230` like everything else.
+Rebuilt, not re-run.
+
+**2026-10-29, first run of the full map:** the frame vanished and the
+drag worked, but the map did not resize (the screen size was read off the
+wrong object; now from the graphics-info object the text service hands
+out, as LoadMapForZone does) and the player marker stayed at the screen
+centre while the map panned (now the frame origin is shifted by minus the
+pan just before the marker is drawn, at the frame-texture bind). Rebuilt,
+not yet re-run; `full debug` prints `info+0x3160..0x3174`, which must
+hold 3840 and 2160 at `+0x3164`/`+0x3168`.
+
+**2026-10-29, later: full-screen map added (`//ffxidb full`), not yet run
+in game.** The stock minimap grown to the screen (plugin-internals.md
+"The full-screen map"): two new hooks (MouseImpl entry, RenderImpl's
+view-centre store), API version 2, so **both** DLLs changed. First check:
+`//ffxidb full`, then `full debug` (the `core+3164..3170` dwords must be
+the back buffer's width and height, 3840 2160 here; if `+0x3168` is not
+the height, `screen_size` needs the right field), drag, wheel, `full
+off` must put the minimap back where it was. The pan hook sits at an
+untested site; a crash on the first frame with the full map on points at
+it (the stub replays `mov eax,[eax]; call [eax+0xc8]`).
+
+**2026-10-29: first in-game run of the icons.** Everything resolved (all
+20 pages, 576 entries in Whitegate, every icon's texture) but nothing was
+drawn: the entry coordinates are world yalms, not map pixels, so every
+point was clipped. Fixed by converting through the plugin's map record
+for the entry's zone and submap (`Entry::map_px(&MapRecord)`, the stock
+`100225d0` lookup, the formula from the transform's disassembly). Not yet
+re-run: `icons debug` now prints the record and each entry's computed
+map px next to the raw values; compare with a known home point.
+
 **2026-10-23, later: the icons now use the client's own art.** The map
 window draws its icons from a global UI sprite group (`sprites.rs`,
 plugin-internals.md "Map icon art"); the patch reads the part for each

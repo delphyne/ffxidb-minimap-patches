@@ -8,6 +8,7 @@ use std::mem::transmute;
 use std::ptr::{copy_nonoverlapping, read_unaligned, write_unaligned};
 
 use crate::art;
+use crate::full::View;
 use crate::hookdll::{self, HookRoutines};
 use crate::host::{Diag, Host, Style, TexVertex};
 use crate::layout::Frame;
@@ -19,9 +20,10 @@ use crate::offsets::tex::*;
 use crate::offsets::{
     core, rva, text, this as fld, FALLBACK_FONT, FONT_WEIGHT_NORMAL, OVERLAY_ELEMENT,
 };
-use crate::offsets::{device, tixml};
+use crate::offsets::{device, gfx, tixml};
 use crate::overlay::Overlay;
-use crate::poi::{ready_block, Entry, PoiState};
+use crate::pad::PadState;
+use crate::poi::{ready_block, Entry, MapRecord, PoiState};
 use crate::sprites::{IconArt, SpriteState};
 use crate::widescan::{Tracking, WsState};
 use crate::winapi::{image_size, module_base, query};
@@ -62,6 +64,10 @@ pub fn rdf(a: u32) -> f32 {
 pub fn wr8(a: u32, v: u8) {
     unsafe { write_unaligned(a as usize as *mut u8, v) }
 }
+#[inline]
+pub fn wrf(a: u32, v: f32) {
+    unsafe { write_unaligned(a as usize as *mut u32, v.to_bits()) }
+}
 
 /// `[[obj] + slot]`: a method pointer out of an object's vtable.
 #[inline]
@@ -93,6 +99,7 @@ type GetBoolFn = unsafe extern "thiscall" fn(node: u32) -> u8;
 type SetBoolFn = unsafe extern "thiscall" fn(node: u32, value: *const u8);
 type MapCoordsFn =
     unsafe extern "thiscall" fn(mapdata: u32, out: *mut [f32; 2], entity: u32) -> *mut f32;
+type MapRecordFn = unsafe extern "thiscall" fn(mapdata: u32, zone: u32, submap: u32) -> u32;
 type SpriteCreateFn =
     unsafe extern "system" fn(out: *mut u32, device: u32, factory: u32, decoder: u32) -> *mut u32;
 type SpriteStoreFn = unsafe extern "thiscall" fn(dest: *mut u32, tmp: *mut u32) -> *mut u32;
@@ -118,6 +125,10 @@ macro_rules! at {
     };
 }
 
+/// Indices of the full-screen map's sprites in `Glue::sprites`.
+const FULL_MASK: usize = 2;
+const FULL_FRAME: usize = 3;
+
 // ---------------------------------------------------------------------------
 // persistent glue state (lives in the exports' static, across frames)
 
@@ -125,15 +136,19 @@ pub struct Glue {
     /// The overlay text element, 0 until created.
     pub label: u32,
     pub hk: Option<HookRoutines>,
-    /// Square sprites ([`api::TEX_MASK`], [`api::TEX_FRAME`]); dword 0 is the
-    /// texture. Boxed so their address is stable for the engine.
-    pub sprites: Box<[[u32; SPRITE_DWORDS]; 2]>,
+    /// Square sprites ([`api::TEX_MASK`], [`api::TEX_FRAME`]) then the
+    /// full-screen map's (white mask, clear frame); dword 0 is the texture.
+    /// Boxed so their address is stable for the engine.
+    pub sprites: Box<[[u32; SPRITE_DWORDS]; 4]>,
     pub sprites_ok: bool,
+    pub full_sprites_ok: bool,
     pub ffx: FfxState,
     /// FFXiMain's wide-scan tracking state (resolved once by signature).
     pub ws: WsState,
     /// FFXiMain's map points of interest (resolved once; table per zone).
     pub poi: PoiState,
+    /// FFXiMain's gamepad state (the full map's cancel button).
+    pub pad: PadState,
     /// FFXiMain's UI sprites the map icons are borrowed from.
     pub art: SpriteState,
     /// `SetFont(el, 2, names)` keeps pointing at these, so they are stable too.
@@ -149,11 +164,13 @@ impl Default for Glue {
         Glue {
             label: 0,
             hk: None,
-            sprites: Box::new([[0; SPRITE_DWORDS]; 2]),
+            sprites: Box::new([[0; SPRITE_DWORDS]; 4]),
             sprites_ok: false,
+            full_sprites_ok: false,
             ffx: FfxState::default(),
             ws: WsState::default(),
             poi: PoiState::default(),
+            pad: PadState::default(),
             art: SpriteState::default(),
             font_buf: Box::new([0; 64]),
             font_list: Box::new([0; 4]),
@@ -229,8 +246,7 @@ impl<'a> RealHost<'a> {
 
     /// Delete the element the way the stock OnUnload deletes its own label.
     pub fn delete_element(&mut self) {
-        let core = rd32(self.this + fld::CORE_UNLOAD);
-        let svc = rd32(core + core::TEXT_SERVICE);
+        let svc = rd32(self.core() + core::TEXT_SERVICE);
         let name = cstr(OVERLAY_ELEMENT);
         unsafe {
             let coll = at!(Std1, vslot(svc, text::SERVICE_GET_COLLECTION))(svc);
@@ -247,9 +263,7 @@ impl<'a> RealHost<'a> {
     /// map load, like the stock sprites.
     pub fn build_sprites(&mut self) {
         self.glue.sprites_ok = false;
-        if !art::HAVE_ART {
-            return;
-        }
+        self.glue.full_sprites_ok = false;
         // `this + TEX_FACTORY` holds a POINTER to the holder struct
         // {[0] factory, [8] device}; the stock code (and the old shim) read
         // `[[this+0x210]]`, not `[this+0x210]`.
@@ -263,6 +277,22 @@ impl<'a> RealHost<'a> {
             return;
         }
         let base = self.base;
+        let mut ok = true;
+        for (i, png) in [(FULL_MASK, art::WHITE_PNG), (FULL_FRAME, art::CLEAR_PNG)] {
+            ok &= unsafe {
+                make_sprite(
+                    base,
+                    factory,
+                    device,
+                    png,
+                    self.glue.sprites[i].as_mut_ptr(),
+                )
+            };
+        }
+        self.glue.full_sprites_ok = ok;
+        if !art::HAVE_ART {
+            return;
+        }
         let mut ok = true;
         for (i, png) in [
             (api::TEX_MASK as usize, art::MASK_PNG),
@@ -295,12 +325,20 @@ impl<'a> RealHost<'a> {
             }
         }
         self.glue.sprites_ok = false;
+        self.glue.full_sprites_ok = false;
     }
 
-    /// The square texture for `which`, when square mode is on and the art
-    /// was built; else None (bind the stock texture).
-    pub fn square_texture(&self, which: u32) -> Option<u32> {
-        if self.square_flag() && self.glue.sprites_ok && (which as usize) < 2 {
+    /// The texture to bind for `which`: the full-screen map's (no mask, no
+    /// frame) while that is on, the square art in square mode; else None
+    /// (bind the stock texture).
+    pub fn texture_override(&self, which: u32, full: bool) -> Option<u32> {
+        if (which as usize) >= 2 {
+            return None;
+        }
+        if full && self.glue.full_sprites_ok {
+            return Some(self.glue.sprites[FULL_MASK + which as usize][0]);
+        }
+        if self.square_flag() && self.glue.sprites_ok {
             Some(self.glue.sprites[which as usize][0])
         } else {
             None
@@ -316,9 +354,10 @@ impl<'a> RealHost<'a> {
         coords: &crate::settings::Coords,
         track: &crate::settings::Track,
         icons: &crate::settings::Icons,
+        full: &crate::settings::Full,
     ) {
         let mut sink = RealXml { base: self.base };
-        write_blocks(&mut sink, global, coords, track, icons);
+        write_blocks(&mut sink, global, coords, track, icons, full);
     }
 }
 
@@ -396,6 +435,20 @@ unsafe fn make_sprite(base: u32, factory: u32, device: u32, png: &[u8], dest: *m
     read_unaligned(dest) != 0
 }
 
+/// The graphics-info object (back-buffer and UI sizes), the way
+/// LoadMapForZone gets it: the text service's vtable slot 0.
+pub fn gfx_info(this: u32) -> u32 {
+    let core = rd32(this + fld::CORE);
+    if core == 0 {
+        return 0;
+    }
+    let svc = rd32(core + core::TEXT_SERVICE);
+    if svc == 0 {
+        return 0;
+    }
+    unsafe { at!(Std1, vslot(svc, gfx::GET_INFO))(svc) }
+}
+
 /// The stock texture for `which`, straight off the object (what the stock
 /// `push [esi+field]` would have bound).
 pub fn stock_texture(this: u32, which: u32) -> u32 {
@@ -438,6 +491,72 @@ impl Host for RealHost<'_> {
             w_units: rdf(self.this + fld::FRAME_W),
             h_units: rdf(self.this + fld::FRAME_H),
         }
+    }
+    fn read_view(&self) -> View {
+        View {
+            left: rdf(self.this + fld::FRAME_LEFT),
+            top: rdf(self.this + fld::FRAME_TOP),
+            ppu: rdf(self.this + fld::PPU),
+            u_per_screen_px: rdf(self.this + fld::MAP_U_PER_SCREEN_PX),
+            center: (
+                rdf(self.this + fld::CENTER_X),
+                rdf(self.this + fld::CENTER_Y),
+            ),
+            diameter: rdf(self.this + fld::DIAMETER),
+            map_h: rdf(self.this + fld::MAP_H),
+            frame: (rdf(self.this + fld::FRAME_W), rdf(self.this + fld::FRAME_H)),
+        }
+    }
+    fn set_view(&mut self, v: &View) {
+        wrf(self.this + fld::FRAME_LEFT, v.left);
+        wrf(self.this + fld::FRAME_TOP, v.top);
+        wrf(self.this + fld::PPU, v.ppu);
+        wrf(self.this + fld::MAP_U_PER_SCREEN_PX, v.u_per_screen_px);
+        wrf(self.this + fld::CENTER_X, v.center.0);
+        wrf(self.this + fld::CENTER_Y, v.center.1);
+        wrf(self.this + fld::DIAMETER, v.diameter);
+        wrf(self.this + fld::MAP_H, v.map_h);
+        wrf(self.this + fld::FRAME_W, v.frame.0);
+        wrf(self.this + fld::FRAME_H, v.frame.1);
+    }
+    fn shift_center_uv(&mut self, du: f32, dv: f32) {
+        wrf(
+            self.this + fld::PLAYER_U,
+            rdf(self.this + fld::PLAYER_U) + du,
+        );
+        wrf(
+            self.this + fld::PLAYER_V,
+            rdf(self.this + fld::PLAYER_V) + dv,
+        );
+    }
+    fn offset_frame_origin(&mut self, dx: f32, dy: f32) {
+        wrf(
+            self.this + fld::FRAME_LEFT,
+            rdf(self.this + fld::FRAME_LEFT) + dx,
+        );
+        wrf(
+            self.this + fld::FRAME_TOP,
+            rdf(self.this + fld::FRAME_TOP) + dy,
+        );
+    }
+    fn screen_size(&self) -> Option<(f32, f32)> {
+        let info = gfx_info(self.this);
+        if info == 0 {
+            return None;
+        }
+        let (w, h) = (
+            rd32(info + gfx::BACKBUF_W) as i32,
+            rd32(info + gfx::BACKBUF_H) as i32,
+        );
+        if (256..=16384).contains(&w) && (256..=16384).contains(&h) {
+            Some((w as f32, h as f32))
+        } else {
+            None
+        }
+    }
+    fn set_mouse(&mut self, x: f32, y: f32) {
+        wrf(self.this + fld::MOUSE_X, x);
+        wrf(self.this + fld::MOUSE_Y, y);
     }
     fn ui_scale(&self) -> f32 {
         rdf(self.this + fld::UI_SCALE)
@@ -539,6 +658,32 @@ impl Host for RealHost<'_> {
         Some((zone, submap))
     }
 
+    fn map_record(&self, zone: u16, submap: u32) -> Option<MapRecord> {
+        let c = self.core();
+        if c == 0 || rd32(c + core::MAP_DATA) == 0 {
+            return None;
+        }
+        let rec = unsafe {
+            at!(MapRecordFn, self.base + rva::MAP_RECORD)(c + core::MAP_DATA, zone as u32, submap)
+        };
+        if rec == 0 {
+            return None;
+        }
+        let scale = rd8(rec + crate::offsets::poi::REC_SCALE);
+        if scale == 0 {
+            return None;
+        }
+        Some(MapRecord {
+            scale,
+            off_x: unsafe {
+                read_unaligned((rec + crate::offsets::poi::REC_OFF_X) as usize as *const i16)
+            },
+            off_y: unsafe {
+                read_unaligned((rec + crate::offsets::poi::REC_OFF_Y) as usize as *const i16)
+            },
+        })
+    }
+
     fn poi_visible(&mut self, zone: u16, submap: u32) -> Option<Vec<(Entry, bool)>> {
         let img = module_base("FFXiMain.dll");
         if img == 0 {
@@ -601,8 +746,10 @@ impl Host for RealHost<'_> {
     }
 
     fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]) {
-        // Texture modulated by the diffuse colour (colour and alpha), the
-        // dots' vertex format; the blend states RenderImpl set still hold.
+        // Texture modulated by the diffuse colour (colour and alpha) with the
+        // game's own doubling operation (its sprite textures are on a 0..0x80
+        // scale), the dots' vertex format; the blend states RenderImpl set
+        // still hold.
         let dev = rd32(self.this + fld::DEVICE);
         if dev == 0 || texture == 0 || verts.len() < 3 {
             return;
@@ -621,10 +768,10 @@ impl Host for RealHost<'_> {
             .collect();
         unsafe {
             let stage = at!(Std4, vslot(dev, device::SET_STAGE_STATE));
-            stage(dev, 0, device::TSS_COLOROP, device::TOP_MODULATE);
+            stage(dev, 0, device::TSS_COLOROP, device::TOP_MODULATE2X);
             stage(dev, 0, device::TSS_COLORARG1, device::TA_TEXTURE);
             stage(dev, 0, device::TSS_COLORARG2, device::TA_DIFFUSE);
-            stage(dev, 0, device::TSS_ALPHAOP, device::TOP_MODULATE);
+            stage(dev, 0, device::TSS_ALPHAOP, device::TOP_MODULATE2X);
             stage(dev, 0, device::TSS_ALPHAARG1, device::TA_TEXTURE);
             stage(dev, 0, device::TSS_ALPHAARG2, device::TA_DIFFUSE);
             at!(Std3, vslot(dev, device::SET_TEXTURE))(dev, 0, texture);
@@ -656,6 +803,15 @@ impl Host for RealHost<'_> {
         }
         self.glue.ws.init(|| image_copy(img));
         self.glue.ws.tracking(&RealMem)
+    }
+
+    fn pad_held(&mut self) -> Option<u64> {
+        let img = module_base("FFXiMain.dll");
+        if img == 0 {
+            return None;
+        }
+        self.glue.pad.init(|| image_copy(img));
+        self.glue.pad.held(&RealMem)
     }
 
     fn settings_get_bool(&self, key: &str) -> bool {

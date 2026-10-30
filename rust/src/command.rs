@@ -3,13 +3,15 @@
 //! ours; the shim then takes the dispatcher's success exit or runs the stock
 //! "unknown subcommand" path.
 
+use crate::full;
 use crate::grid::cell_origin;
 use crate::host::{Diag, Host};
 use crate::mapcal::{Outcome, Sample};
 use crate::overlay::Overlay;
 use crate::parse::{ieq, parse_bool, parse_cell, parse_hex, parse_uint};
 use crate::settings::{
-    Block, Coords, Icons, Track, ICONS_KEYS, I_ENABLED, KEYS, TRACK_KEYS, T_ENABLED,
+    Block, Coords, Full, Icons, Track, FULL_KEYS, F_ZOOM, ICONS_KEYS, I_ENABLED, KEYS, TRACK_KEYS,
+    T_ENABLED,
 };
 
 /// Longest joined value accepted (the cave's buffer size, kept for parity).
@@ -32,8 +34,17 @@ pub const MSG_TRACK_HEADER: &str = "FFXIDB track (wide-scan marker):";
 pub const MSG_TRACK_UNKNOWN: &str = "FFXIDB: track usage: 'track' lists, 'track on|off' toggles, 'track <setting> [<value>]' with enabled, color, size; 'track debug'.";
 pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
 pub const MSG_ICONS_HEADER: &str = "FFXIDB icons (map points of interest):";
-pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style; 'icons debug'.";
+pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style, opacity; 'icons debug'.";
 pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
+pub const MSG_FULL_ON: &str =
+    "FFXIDB: full-screen map on (drag to pan, wheel to zoom; 'full' again to close).";
+pub const MSG_FULL_OFF: &str = "FFXIDB: full-screen map off.";
+pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
+pub const MSG_KEYS_ON: &str = "FFXIDB: printing key events (code, down/up, flags); 'full keys' again to stop.";
+pub const MSG_KEYS_OFF: &str = "FFXIDB: key events no longer printed.";
+pub const MSG_PAD_ON: &str = "FFXIDB: printing gamepad buttons as you press them; note the number of your cancel button, then 'full cancelbutton <number>'. 'full pad' again to stop.";
+pub const MSG_PAD_OFF: &str = "FFXIDB: gamepad buttons no longer printed.";
+pub const MSG_FULL_BAD: &str = "FFXIDB: invalid value for that full setting.";
 pub const MSG_NO_ART: &str = "FFXIDB: square frame art is not built into ffxidb_rs.dll (build it with FFXIDB_ART_DIR); the frame stays round.";
 
 /// Tokens after the setting name, joined with single spaces and capped.
@@ -71,6 +82,10 @@ impl Overlay {
         }
         if ieq(cmd, b"icons") || ieq(cmd, b"ic") {
             self.icons_command(host, &tokens[1..]);
+            return true;
+        }
+        if ieq(cmd, b"full") || ieq(cmd, b"fs") {
+            self.full_command(host, &tokens[1..]);
             return true;
         }
         if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
@@ -254,6 +269,83 @@ impl Overlay {
             return;
         }
         host.print(MSG_ICONS_UNKNOWN);
+    }
+
+    pub fn set_full(&mut self, host: &mut impl Host, on: bool) {
+        if on {
+            self.full_enter(host);
+            host.print(MSG_FULL_ON);
+        } else {
+            self.full_exit(host);
+            host.print(MSG_FULL_OFF);
+        }
+    }
+
+    /// `full [on|off | zoom <percent>|zoom+|zoom- | center | debug]`
+    fn full_command(&mut self, host: &mut impl Host, args: &[Vec<u8>]) {
+        let Some(name) = args.first() else {
+            let on = !self.full.on;
+            self.set_full(host, on);
+            return;
+        };
+        if let Some(on) = parse_bool(name) {
+            self.set_full(host, on);
+            return;
+        }
+        let lower = name.to_ascii_lowercase();
+        match lower.as_slice() {
+            b"zoom+" | b"zoom-" => {
+                if self.full.on {
+                    let f = if lower[4] == b'+' {
+                        full::CMD_STEP
+                    } else {
+                        1.0 / full::CMD_STEP
+                    };
+                    let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
+                    self.full.zoom_about(f, at);
+                }
+                host.print(&format!("  zoom now: {:.2} px per map px", self.full.zoom));
+            }
+            b"center" | b"centre" => {
+                let player = host.player_map_pos();
+                self.full.center_map(player);
+            }
+            b"player" | b"me" => self.full.center_player(),
+            b"keys" => {
+                self.key_watch = !self.key_watch;
+                host.print(if self.key_watch { MSG_KEYS_ON } else { MSG_KEYS_OFF });
+            }
+            b"pad" => {
+                self.pad_watch = !self.pad_watch;
+                self.pad_prev = host.pad_held().unwrap_or(0);
+                host.print(if self.pad_watch { MSG_PAD_ON } else { MSG_PAD_OFF });
+            }
+            b"debug" => host.diagnostic(Diag::Full, &*self),
+            _ => {
+                if let Some(idx) = Full::find_key(name) {
+                    if args.len() > 1 {
+                        if self.full_cfg.set(idx, &join_value(&args[1..])).is_err() {
+                            host.print(MSG_FULL_BAD);
+                            return;
+                        }
+                        host.save_settings();
+                        if self.full.on && idx == F_ZOOM {
+                            let z = self.opening_zoom_pub(host);
+                            if z > 0.0 {
+                                self.full.set_zoom(z);
+                            }
+                        }
+                    }
+                    host.print(&format!(
+                        "  {}: {}",
+                        FULL_KEYS[idx],
+                        self.full_cfg.format(idx)
+                    ));
+                } else {
+                    host.print(MSG_FULL_UNKNOWN);
+                }
+            }
+        }
     }
 
     /// `coords mapcal [<L-N> | reset]`
@@ -589,5 +681,59 @@ mod tests {
         assert_eq!(h.printed.last().unwrap(), MSG_ICONS_UNKNOWN);
         assert!(o.handle_command(&mut h, &toks("icons off")));
         assert!(!o.icons.enabled);
+    }
+
+    #[test]
+    fn full_toggles_zooms_and_reports() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        h.screen = Some((1000.0, 500.0));
+        h.minimap = Some(crate::marker::Minimap {
+            center: (500.0, 250.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (0.0, 0.0),
+            radius_px: 500.0,
+        });
+        assert!(o.handle_command(&mut h, &toks("full")));
+        assert!(o.full.on);
+        assert_eq!(h.printed.last().unwrap(), MSG_FULL_ON);
+        let z = o.full.zoom;
+        assert!(o.handle_command(&mut h, &toks("full zoom+")));
+        assert!((o.full.zoom - z * full::CMD_STEP).abs() < 1e-4);
+        assert!(o.handle_command(&mut h, &toks("fs zoom-")));
+        assert!((o.full.zoom - z).abs() < 1e-4);
+        o.full.pan = (3.0, 4.0);
+        assert!(o.handle_command(&mut h, &toks("full player")));
+        assert_eq!(o.full.pan, (0.0, 0.0));
+        assert!(o.handle_command(&mut h, &toks("full center")));
+        assert_eq!(o.full.pan, (256.0 - 300.6, 256.0 - 180.2));
+        assert!(o.handle_command(&mut h, &toks("full zoom 200")));
+        assert_eq!(o.full_cfg.zoom, 200);
+        assert_eq!(h.saves, 1);
+        assert!((o.full.zoom - 2.0 * z).abs() < 1e-4, "applies while on");
+        assert!(o.handle_command(&mut h, &toks("full zoom 99999")));
+        assert_eq!(h.printed.last().unwrap(), MSG_FULL_BAD);
+        assert!(o.handle_command(&mut h, &toks("full debug")));
+        assert_eq!(h.diags.last(), Some(&Diag::Full));
+        assert!(o.handle_command(&mut h, &toks("full closekey 0")));
+        assert_eq!(o.full_cfg.close_key, 0);
+        assert_eq!(h.saves, 2);
+        assert!(o.handle_command(&mut h, &toks("full keys")));
+        assert!(o.key_watch);
+        assert_eq!(h.printed.last().unwrap(), MSG_KEYS_ON);
+        assert!(o.handle_command(&mut h, &toks("full pad")));
+        assert!(o.pad_watch);
+        assert_eq!(h.printed.last().unwrap(), MSG_PAD_ON);
+        assert!(o.handle_command(&mut h, &toks("full cancelbutton 9")));
+        assert_eq!(o.full_cfg.cancel_button, 9);
+        assert_eq!(h.printed.last().unwrap(), "  CancelButton: 9");
+        assert!(o.handle_command(&mut h, &toks("full bogus")));
+        assert_eq!(h.printed.last().unwrap(), MSG_FULL_UNKNOWN);
+        assert!(o.handle_command(&mut h, &toks("full off")));
+        assert!(!o.full.on);
+        assert_eq!(h.printed.last().unwrap(), MSG_FULL_OFF);
+        assert!(o.handle_command(&mut h, &toks("full on")));
+        assert!(o.full.on);
     }
 }

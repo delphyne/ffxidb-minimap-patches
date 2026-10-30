@@ -55,6 +55,9 @@ static API: ApiTable = ApiTable {
     load_element,
     save_global,
     map_gate,
+    mouse,
+    pan,
+    key,
 };
 
 /// `ffxidb_rs_api(version)` -> the table, or null on a version mismatch.
@@ -155,8 +158,9 @@ extern "system" fn map_loaded(this: u32) {
 
 extern "system" fn sprite_texture(this: u32, which: u32) -> u32 {
     let stock = engine::stock_texture(this, which);
-    with_state(this, stock, |_, host| {
-        host.square_texture(which).unwrap_or(stock)
+    with_state(this, stock, |ov, host| {
+        ov.frame_bind(host, which);
+        host.texture_override(which, ov.full.on).unwrap_or(stock)
     })
 }
 
@@ -168,8 +172,16 @@ extern "system" fn render(this: u32) {
 /// that reaches outside the process state (the overlay element, the sprites,
 /// the watch log's file handle) is released here; nothing may keep a pointer
 /// into this DLL afterwards.
-extern "system" fn unload(this: u32) {
-    with_state(this, (), |_, host| {
+///
+/// OnUnload is a virtual override, so `this` here is the plugin object, not
+/// the minimap state every other hook passes (`PLUGIN_TO_MINIMAP` bytes in).
+/// A first version used it as the state: with the full map on, restoring the
+/// saved view wrote floats over the plugin object's vtable and core pointer
+/// and the next read through them crashed the game (2026-10-29).
+extern "system" fn unload(plugin: u32) {
+    let this = plugin.wrapping_add(crate::offsets::this::PLUGIN_TO_MINIMAP);
+    with_state(this, (), |ov, host| {
+        ov.full_exit(host);
         host.delete_element();
         host.release_sprites();
         host.diagnostic(Diag::WatchStop, &Overlay::default());
@@ -178,16 +190,45 @@ extern "system" fn unload(this: u32) {
 
 extern "system" fn load_element(elem: u32) -> u32 {
     with_state(0, 0, |ov, _| {
-        xml::load_element(&RealMem, elem, &mut ov.coords, &mut ov.track, &mut ov.icons) as u32
+        xml::load_element(
+            &RealMem,
+            elem,
+            &mut ov.coords,
+            &mut ov.track,
+            &mut ov.icons,
+            &mut ov.full_cfg,
+        ) as u32
     })
 }
 
 extern "system" fn save_global(global: u32) {
     with_state(0, (), |ov, host| {
-        host.save_blocks(global, &ov.coords, &ov.track, &ov.icons)
+        host.save_blocks(global, &ov.coords, &ov.track, &ov.icons, &ov.full_cfg)
     });
 }
 
 extern "system" fn map_gate(this: u32) -> u32 {
     with_state(this, 0, |ov, host| ov.map_gate(host) as u32)
+}
+
+extern "system" fn mouse(this: u32, kind: u32, delta: u32, flag: u32, x: u32, y: u32) -> u32 {
+    with_state(this, 0, |ov, host| {
+        ov.mouse(
+            host,
+            kind,
+            delta as i32,
+            flag,
+            (f32::from_bits(x), f32::from_bits(y)),
+        ) as u32
+    })
+}
+
+extern "system" fn pan(this: u32) {
+    with_state(this, (), |ov, host| ov.pan(host));
+}
+
+/// OnKey is a virtual override like OnUnload: `this` is the plugin object.
+extern "system" fn key(plugin: u32, key: u32, flags: u32, blocked: u32) -> u32 {
+    let this = plugin.wrapping_add(crate::offsets::this::PLUGIN_TO_MINIMAP);
+    with_state(this, 0, |ov, host| ov.key(host, key, flags, blocked) as u32)
 }

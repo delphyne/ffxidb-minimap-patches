@@ -21,8 +21,19 @@ whose slots forward to **thiscall virtuals** that the plugin overrides. Both
 vtables live in the plugin.
 
 `CreateInstance` (@`10069dc0`) allocates `0x390` bytes and runs `FfxiDB::FfxiDB`
-(@`1006aff0`). The `WindowerPlugin` base is `0x144` bytes; FfxiDB's own fields
-follow.
+(@`1006aff0`). **Two `this` pointers live in that allocation** (worked out
+2026-10-29 from a crash): the **plugin object** `P` at its start (the
+thiscall vtable with the overrides below at `+0`, the Windower core at
+`+4`, the chat service at `+8`, the settings tree at `+0xb8`: what
+`IPlugin::Initialize` fills and what the overrides get in `ecx`), and the
+**minimap state** `M = P + 0x148` (the constructor runs the base ctor on
+`P + 0x148`; `OnCommand` calls the dispatcher with `P + 0x148`): every
+offset in "Object fields" below is relative to `M`, and `M+0x230` holds
+`P` (so OnUnload's `[P+0x378]` is `P` itself). RenderImpl, MouseImpl, the
+dispatcher, ApplySettings and LoadMapForZone run on `M`; OnLoad, OnUnload,
+OnCommand, OnMouse and the other overrides on `P`. The patch's hooks all
+sit in `M` code except `cave_unload`, whose Rust side adds `0x148`
+(`offsets::this::PLUGIN_TO_MINIMAP`).
 
 ### FfxiDB virtual overrides
 
@@ -35,6 +46,7 @@ follow.
 | OnCommand `+0x5c` | `1006a1a0` | `//ffxidb …` parser (dispatch in `100701f0`) |
 | OnIncomingPacket `+0x6c` | `1006a4a0` | zone-in (0x0A) / logout (0x0B) handling |
 | OnMouse `+0x74` | `MouseImpl` `10072540` | drag to move, Ctrl+wheel to rescale |
+| OnKey `+0x78` | *(stock: `WindowerPlugin::OnKey` `100777c0`, `return 0`)* | the patch repoints the slot (`100b553c` in the thiscall vtable at `100b54c4`) at `cave_key`: thiscall `(key, flags, blocked)`, `ret 0xc`; `al != 0` blocks the key |
 | OnSettingsLoaded `+0x84` | `ApplySettings` `10071b50` | re-read all settings |
 
 `Initialize` runs OnLoad, then `LoadSettingsFile`, then OnSettingsLoaded — so the
@@ -50,7 +62,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `1006f1f0` | dot + label drawer | draws one entity dot and (re)uses the text element; circular clip |
 | `1006e140` | per-entity placement | world→map transform for a dot |
 | `1006ddb0` | range rings | circular outlines |
-| `10022620` | entity → map coords | `mapX = scale*worldZ/5 - offX`, `mapY = scale*(-worldX)/5 - offY` |
+| `10022620` | entity → map coords | `mapX = scale*e[+4]/5 - offX`, `mapY = -scale*e[+0xc]/5 - offY` (from the disassembly, 2026-10-29; the decompiler had the two swapped); the submap comes from the core's resolver `[core+0x10+0x10](x, z)` |
 | `100225d0` | map record lookup | per-(zone,submap) 14-byte record: scale `+5`, offsetX `+10`, offsetY `+12` |
 | `1006b1f0` | `ParseColor` | thiscall(this, `std::string*` "#AARRGGBB", int default) → ARGB |
 
@@ -62,7 +74,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x08` | pixels-per-unit |
 | `+0x14` | texture u per map pixel: `1/512` (`0x3b000000`), set on map load |
 | `+0x18` | texture u per screen pixel: `(1/512 / zoom) * 0.5`; screen px per map px = `+0x14 / +0x18`. The dot placement (`1006e140`) puts map pixel `m` at `(+0x14 * m - +0xa8) / +0x18 + +0x1c` (same for y with `+0xac`, `+0x20`); the patch's tracking marker uses the same formula |
-| `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` (also listed below) |
+| `+0x24`/`+0x28` | map quad width / height (units): RenderImpl draws the map quad `+0x24 * ppu` by `+0x28 * ppu`, centred in the frame quad, and uses `+0x24` for the UV window on both axes; clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0xa0`/`+0xa4` | frame width / height (units). `RenderImpl` stores `+0x08 * +0xa0` and `+0x08 * +0xa4` at `10070d04`/`10070d2c` and draws the ring/square frame quad from `(+0x00 - 0.5, +0x04 - 0.5)` to `(+0x00 + w - 0.5, +0x04 + h - 0.5)` at `10071246`, i.e. pixel rows `+0x04 .. +0x04 + h - 1`; `+0x1c`/`+0x20` = `+0x00 + w/2`, `+0x04 + h/2` |
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
@@ -79,6 +91,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x230` | core/render context (also reaches the text manager) |
 | `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook) |
 | `+0x239`/`+0x23a` | zone-changed / map-ready flags; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load |
+| `+0x230` | the plugin object `P` (the "core" of the getters below): `P+4` the Windower core, `P+8` the chat service, `P+0xb8` the settings tree. The same pointer is what OnUnload reads as `[P+0x378]` (= `M+0x230`) |
 | `+0x383` | **square-mode flag** (added by the patch; was unused padding) |
 
 Each sprite is a 44-byte (`0x2c`) struct; its dword[0] is the texture bound via
@@ -231,7 +244,7 @@ into its own table when it opens. Found 2026-10-23 from the label strings
 | page loader | `FUN_0bed9420` (RVA `0x1f9420`) | for each page bit not set: `res = lookup(mgr, 0xf600 + i)`; if `res`, copy 0x280 bytes from `[res + 0x1580]`; sets the bit; re-filters when all 20 are in |
 | resource lookup | `FUN_0be3b9e0`, thiscall(`mgr = [.data 0x621808]`, id) | an MRU cache of 100 resource objects (id at `+0x14b0`, `FUN_0be3b970` walks it): returns the object when loaded, else starts an **asynchronous** file read (`FUN_0bea46e0` with a callback) into a slot and returns 0; 0 forever for an id the zone has no file for |
 | ready routine | `FUN_0bd79210`: `mov al,[0xc165824]; and al,8; neg al; sbb eax,eax; and eax,0xc1658c4; ret` | the game-state block, or 0 before login; the block also holds the "unlocked" bitmaps |
-| entry (20 bytes) | `+0` u16 id, `+2` u16 kind, `+4` u16 zone (0 = empty), `+6` u8 submap, `+7` u8 unlock bit, `+8` i32 x, `+0xc` i32 y, `+0x10` unknown | x, y are **map px × 1000** (`fild; fmul [0xc00a22c] = 0.001`); the window filters `zone == +0x100 && submap == +0x102` |
+| entry (20 bytes) | `+0` u16 id, `+2` u16 kind, `+4` u16 zone (0 = empty), `+6` u8 submap, `+7` u8 unlock bit, `+8` i32 x, `+0xc` i32 y, `+0x10` unknown | x, y are **world yalms × 1000** (`fild; fmul [0xc00a22c] = 0.001`) in entity order (`+4`, `+0xc`): the window converts them with `FUN_0bed7570` (x scaled, y scaled and negated, through the client's own copy of the map records at `.rdata 0x3821f0`, 14 bytes each like the plugin's), and the plugin's transform treats `e[+4]`/`e[+0xc]` the same way. Seen in game 2026-10-29 (Whitegate: values −21 .. 134). The patch places them through the plugin's record for the entry's zone and submap (`map_record`); the window filters `zone == +0x100 && submap == +0x102` |
 | availability | kinds 0, 1, 2, 3, 9, 10 → `FUN_0beabc70/cb0/cf0/d30/d70/db0`: `test [block + off + (bit/32)*4], 1 << (bit%32)` with `off` = `0x00, 0x30, 0x10, 0x20, 0x34, 0x38` | the icon is drawn greyed when the bit is clear (unregistered home point, unread guide); other kinds are always available |
 
 The patch finds all of this with one signature on the loader's page loop
@@ -280,16 +293,107 @@ texture pointer can be bound from the plugin's render hook as it is.
 kinds: the label table's byte 0), looks each sprite's texture up by name
 when its node is missing or dead, and reads the texture pointer every
 frame; the overlay centres the part's extent box on the point and scales
-it so the larger side is `2 × Size` minimap units, modulated by white or,
-for a locked point, `ICON_LOCKED_DIFFUSE`. `//ffxidb icons style glyph`
+it so the larger side is `2 × Size` minimap units. The game draws its
+sprites with `D3DTOP_MODULATE2X` and 0x80 vertex colours (`FUN_0bdff300`
+sets `(0, COLOROP, 5)`), i.e. its textures' alpha is on a 0..0x80 scale:
+drawn with a plain modulate they came out half transparent (seen
+2026-10-29), so the patch uses MODULATE2X with a neutral 0x80 diffuse whose
+alpha carries the `Opacity` setting; a locked point is dimmed to 0x48 at
+60 % of that alpha. `//ffxidb icons style glyph`
 falls back to the patch's shapes; so does an unmatched client build.
-**Built 2026-10-23, not yet run in game.** Unverified: that group 2's
-parts and the icon textures are resident before the map window has ever
-been opened in the session (the group array is global; the texture node
-is created lazily by the first draw, but the texture itself is looked up
-in the manager's list, which `icons debug` reports per icon), and the
-corner/UV reading against a live sprite (`icons debug` prints the first
-quad of each icon).
+**First in-game run 2026-10-29:** both signatures matched, all eight map
+icons resolved to live textures (`menu    maphp`, `mapsg`, `mapat`,
+`ustats`, `anc`, `photobut`; 16-ish px parts). Still to confirm visually:
+the corner/UV reading against a live sprite (the first quad of each icon
+is in `icons debug`) and the result before the map has been opened in a
+session.
+
+## The full-screen map (the stock renderer, resized)
+
+`//ffxidb full` does not draw a second map: it rewrites the stock view
+fields every frame so RenderImpl's own map quad covers the screen
+(`rust/src/full.rs`, `Overlay::apply_full` from the `map_gate` hook at
+RenderImpl's start), binds a 1×1 white mask and a 1×1 transparent frame
+through the existing texture hooks, and sets the square flag so the dot
+clip is a square (the whole quad). Fields and formulas (RenderImpl,
+`10070c3d..`, and ApplySettings `10071b50`):
+
+| what | where | the full map writes |
+|---|---|---|
+| frame quad top-left | `+0x00`/`+0x04` | centred: `W/2 - frameW*ppu/2`, `H/2 - frameH*ppu/2` |
+| pixels per unit | `+0x08` | **unchanged** (the stock renderer sizes every dot, label and the marker by it; a first version raised it and blew them up 7×); instead the map quad size `+0x24`/`+0x28` and the frame size `+0xa0`/`+0xa4` are set to `max(W, H) / ppu` units so the map quad spans the larger side (a version that set only `+0x24` drew a 3840 × 280 px strip, 2026-10-29) |
+| texture u per screen px | `+0x18` (stock: `(1/512 / zoom) * 0.5`) | `1 / (512 * z)`, `z` = screen px per map px; fit = `min(W, H) / 512` |
+| centre | `+0x1c`/`+0x20` | `W/2`, `H/2` |
+| view centre (texture units) | `+0xa8`/`+0xac`, stored by RenderImpl at `10070c65`/`10070c6e` as `mapPos * +0x14` | the `pan` hook (`cave_pan`, jmp at `0x10070c76`, displaced `mov eax,[eax]; call [eax+0xc8]`) adds `pan * +0x14` right after the store; the map quad's UV window and every dot use the shifted value |
+| screen size | the graphics-info object `info = [[svc]+0](svc)` with `svc = [core+4]` (the text service; LoadMapForZone gets it this way and divides `[info+0x3164]`, the back-buffer width, by `[info+0x316c]`, the UI width, for the UI scale); the height is taken from `[info+0x3168]` (**assumed**; `full debug` prints `info+0x3160..+0x3174`). A first build read these off the core context and got nothing, so the map never resized (2026-10-29) | |
+| player marker | drawn last, at the frame's centre computed from `+0x00`/`+0x04` + `ppu * frame/2`, rotated by the player entity's heading (`+0x18`), scaled by `ppu` | the frame-texture bind (`tramp_frame`, after the frame quad's vertices and before the marker) moves `+0x00`/`+0x04` by `-pan * z` so the marker lands on the player; the render tail writes the view back |
+
+The view opens centred on the map image (pan = map centre − player, so
+at the fit zoom the whole map sits top-to-bottom, centred horizontally);
+`full center` returns there, `full player` centres the player. The stock
+view is saved on entry and written back on exit (`//ffxidb full off`,
+unload); a stock `pos`/`scale`/`zoom` command issued while the full map
+is on is overwritten each frame and not reflected in the saved copy.
+
+**Mouse.** `FfxiDB::MouseImpl` (`10072540`) is thiscall `(this, kind,
+delta, flag, x, y)`, `ret 0x14`, where kind 0 = move, 1 = left down, 2 =
+left up, 10 = wheel; it stores `x`/`y` at `+0xbc`/`+0xc0` first, then
+drags the window (`SetPosition`, which with its save flag writes the X/Y
+settings) and rescales on Ctrl+wheel through the Scale setting. Both
+would corrupt the saved settings while the full map is on, so the
+`mouse` hook (`cave_mouse`, jmp at the entry, displaced `push ebx; mov
+ebx,esp; sub esp,8`) hands every event to the Rust side first: with the
+full map on, a left drag pans (`pan -= delta / z`), the wheel zooms about
+the pointer (`z *= 1.15^notches`, the map point under the pointer kept
+still), the consumed event is answered "handled" (`al = 1`, as the stock
+does) without the stock handler, and the pointer position is stored by
+the patch so hover labels and pointer coordinates keep working. The
+`delta` argument's scale is unverified (treated as notches of 120, or
+±1 when smaller).
+
+**Keyboard (closing it).** Windower's window-procedure hook (Hook.dll
+`10061860`) maps each `WM_KEYDOWN`/`WM_KEYUP` virtual key to a DirectInput
+key code (`10083a20`), builds a flags byte (bits 0..4 the modifier keys,
+bit 5 the chat input being active, bit 6 pressed / 0 released) and calls
+every plugin's `IPlugin::Key` COM slot (`+0x38`, the thunk `100785f0`),
+which forwards to the thiscall virtual `OnKey` at `+0x78` as `(key, flags,
+blocked)` and ORs the returned `al` into the blocked byte; a set byte
+makes the hook return 1 without the original window procedure. The stock
+FfxiDB never overrides `OnKey`, so the patcher's `ptr` hook rewrites the
+vtable slot (which already carries a base relocation) to `cave_key` →
+`key(plugin, key, flags, blocked)`. With the full map on, the `<Full>`
+`CloseKey` (DirectInput code, default 1 = Escape, 0 = none) closes it and
+is reported blocked, press and release both; everything else passes.
+`full keys` prints the events as they arrive. Whether a key blocked here
+is also withheld from the game's DirectInput reads is **unverified**
+(2026-10-30).
+
+**Gamepad (closing it).** Windower hands plugins no pad events, so the
+game's own pad state is read (`rust/src/pad.rs`, client of 2026-10-30,
+image base `0bce0000`). The pad poll `FUN_0bce5a40` (called from the
+per-frame input routine `0bcf1a00`) reads XInput through the pointers
+`0c136550..58` (`XInputGetState_` etc., loaded by `0bce8e10`) or
+DirectInput, and maps raw buttons to *logical* buttons through the tables
+`padsin000` builds (`0bce5130`: 32 tokens, token `p` assigns a raw button
+to logical index `order[p]` with `order` at `0c02f930` = `8 9 14 13 10 3 1
+0 2 16 25 26 15 23 24 22 21 19 20 18 17 6 7 5 4 12 31..36`; per raw button
+a 64-bit mask `1 << index` at `0c135c48`). The result lands in the input
+object `[0c1c1d44]`: `+0x220` held (u64), `+0x228` presses this poll
+(consumed by menus through the accessors), `+0x238` presses with
+auto-repeat (timer `+0x248`), `+0x230` releases, `+0x250..+0x253` the
+sticks; bits 4..7 are stick directions, buttons start at bit 8. One
+accessor per logical bit (`0be00d70`..`0be020a0`, mode switch 0 = `+0x238`,
+1 = `+0x228`, 4 = `+0x220`, ...; `0be01db0` is the direction one) embeds the
+object pointer, which is how it is found (`offsets::pad::ACCESSOR_SIG`,
+22 matches that must agree). Bits 9 and 13 are the two held with a
+direction for macros (`0be028f0..`), so the padsin order is not
+confirm-cancel-first; **which bit is the game's cancel is not known
+statically**: `full pad` prints each press's bit index, and `full
+cancelbutton <index>` (saved in `<Full>`, default none) closes the full
+map on it. Presses are the held mask's rising edges frame to frame
+(`Overlay::pad_tick`, from `map_gate`), seeded on entry so a button
+already down does not count. The game has acted on the press by then, so
+it is not blocked (with no menu open, cancel drops the target).
 
 ## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
 
@@ -419,9 +523,10 @@ with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
   `+0x20` value `std::string`, `+0x3c` next sibling.
 
 The patch also writes a second block, `<Track>` (`Enabled` false, `Color`
-`#FFFF2020`, `Size` 8), and a third, `<Icons>` (`Enabled` false, `Size` 5,
-`ShowLocked` true, `ShowExits` true), read and written by the same hooks
-(`xml.rs` `load_element` / `write_blocks`).
+`#FFFF2020`, `Size` 8), a third, `<Icons>` (`Enabled` false, `Size` 5,
+`ShowLocked` true, `ShowExits` true, `Style` game), and a fourth, `<Full>`
+(`Zoom` 0 = fit), read and written by the same hooks (`xml.rs`
+`load_element` / `write_blocks`).
 
 Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,
 `BackgroundColor`, `Font`, `CoordX`, `CoordY`) are no longer read; a flat

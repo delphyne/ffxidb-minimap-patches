@@ -206,6 +206,15 @@ impl Kind {
     }
 }
 
+/// The plugin's per-(zone, submap) map record: the scale and offsets of its
+/// world -> map-pixel transform (docs/plugin-internals.md, `100225d0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapRecord {
+    pub scale: u8,
+    pub off_x: i16,
+    pub off_y: i16,
+}
+
 /// One table entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
@@ -215,7 +224,7 @@ pub struct Entry {
     pub submap: u8,
     /// Bit index into the kind's unlocked bitmap.
     pub unlock: u8,
-    /// Map px * 1000.
+    /// World yalms * 1000, entity order (x, y).
     pub x: i32,
     pub y: i32,
 }
@@ -242,9 +251,20 @@ impl Entry {
         Kind::from_u16(self.kind)
     }
 
-    /// Map pixels, the space the plugin's own transform produces.
-    pub fn map_px(&self) -> (f32, f32) {
+    /// The position in world yalms, entity order: (+4, +0xc). The window's
+    /// own conversion scales x and negates y, as the plugin's transform does
+    /// with those two entity fields, which is how the order was pinned.
+    pub fn world(&self) -> (f32, f32) {
         (self.x as f32 * COORD_SCALE, self.y as f32 * COORD_SCALE)
+    }
+
+    /// Map pixels through the plugin's map record for the point's zone and
+    /// submap: what the stock entity transform (`FUN_10022620`) computes,
+    /// `x = scale * worldX / 5 - offX`, `y = -scale * worldY / 5 - offY`.
+    pub fn map_px(&self, rec: &MapRecord) -> (f32, f32) {
+        let (wx, wy) = self.world();
+        let s = rec.scale as f32 / 5.0;
+        (s * wx - rec.off_x as f32, -s * wy - rec.off_y as f32)
     }
 
     /// The game's availability test for the entry (`FUN_0beabc70..`): a bit
@@ -481,8 +501,16 @@ pub mod tests {
             }
         );
         assert_eq!(e.kind(), Kind::SurvivalGuide);
-        let (x, y) = e.map_px();
+        let (x, y) = e.world();
         assert!((x - 300.5).abs() < 1e-3 && (y + 12.0).abs() < 1e-3);
+        // scale 10 -> 2 px per yalm; offsets subtracted; y flipped
+        let rec = MapRecord {
+            scale: 10,
+            off_x: -100,
+            off_y: -200,
+        };
+        let (mx, my) = e.map_px(&rec);
+        assert!((mx - 701.0).abs() < 1e-3 && (my - 224.0).abs() < 1e-3);
         assert_eq!(Entry::decode(&[0; 19]), None);
         assert_eq!(Kind::from_u16(99), Kind::Other);
         assert_eq!(Kind::from_u16(6).name(), "Atmos");

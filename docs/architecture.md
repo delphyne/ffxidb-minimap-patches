@@ -12,7 +12,7 @@ where is short enough to apply without thinking:
  build time                               run time (inside pol.exe)
  ─────────────────────────────            ──────────────────────────────────────────
  patch/patch_ffxidb.py  ─ writes ─▶  FFXIDB.dll (patched)
-   HOOKS table                           .text: 11 hook sites branch into .sqmod
+   HOOKS table                           .text: 13 hook sites branch into .sqmod
    NASM(cave.asm + rs_api.inc)           .sqmod: the shim (patch/cave.asm)
    relocations, help text                   │  rs_ensure: LoadLibraryW("<same dir>/ffxidb_rs.dll")
                                              │  stubs: save regs → call [table+slot] → replay
@@ -40,7 +40,7 @@ contains exactly four kinds of thing, and nothing else should be added to it:
 | what | why it cannot move |
 |---|---|
 | `rs_ensure` / `rs_load` | Something has to find and load `ffxidb_rs.dll`. It derives the path from FFXIDB.dll's own location (`STOCK(0)` is the relocated load address, i.e. the HMODULE), loads once, fetches the table through `ffxidb_rs_api(RS_API_VERSION)` and calls `init(base)`. A failure is remembered; every stub then falls through to stock behaviour and `cave_apply` prints one console line. |
-| the hook stubs (`cave_apply`, `cave_command`, `cave_loadtex`, `tramp_mask`, `tramp_frame`, `co_render`, `cave_unload`, `co_load_hook`, `cave_save`, `cave_mapgate`) | Each site has its own register and flag contract: `cave_apply` must leave the flags of a displaced `cmp`; `cave_mapgate` must return with ZF set or clear for the stock `jz`; the `tramp_*` stubs must leave a dword where a `push` would have, with `ecx`/`edx` untouched; `co_load_hook` and `cave_command` branch to one of two stock continuations. A stub pushes the arguments one slot needs, calls it, and replays the displaced instructions. |
+| the hook stubs (`cave_apply`, `cave_command`, `cave_loadtex`, `tramp_mask`, `tramp_frame`, `co_render`, `cave_unload`, `co_load_hook`, `cave_save`, `cave_mapgate`, `cave_mouse`, `cave_pan`) | Each site has its own register and flag contract: `cave_apply` must leave the flags of a displaced `cmp`; `cave_mapgate` must return with ZF set or clear for the stock `jz`; the `tramp_*` stubs must leave a dword where a `push` would have, with `ecx`/`edx` untouched; `co_load_hook` and `cave_command` branch to one of two stock continuations. A stub pushes the arguments one slot needs, calls it, and replays the displaced instructions. |
 | `cave_dotclip` | An in-window hook in the middle of an SSE computation with live `xmm` registers; a call out would clobber them. It only reads the square flag and picks a distance metric. |
 | `co_help` | The stock help copy has its length baked into immediates the patcher rewrites, so the text must sit at an address known at patch time. Data, not logic. |
 
@@ -74,8 +74,10 @@ A `cdylib` for `i686-pc-windows-gnu` with no dependencies. Two halves:
 | `poi` | FFXiMain's map points of interest: the loader signature -> addresses, entry layout, per-zone page fetch through a caller-supplied lookup, availability bits | the real match bytes, damaged matches, page parsing, fetch/retry/zone-change behaviour |
 | `sprites` | the client's UI sprite parts: two signatures -> addresses, part/sprite/texture-list layouts, per-icon cache with per-frame texture refresh | the real match bytes, a fabricated group/part/texture list, dead nodes, cache behaviour |
 | `icons` | the fallback glyphs: one per point kind, colours, dimming | every kind fits its box, outline first |
+| `pad` | FFXiMain's gamepad state: the accessor signature -> the input object, the held mask, bit lists | agreeing/disagreeing matches, reading through the pointer |
+| `full` | the full-screen map: the view fields that cover the screen at a zoom, fit zoom, drag-to-pan, wheel zoom about the pointer, the saved stock view | geometry, fit, enter/exit, drag deltas against the zoom, wheel notches |
 | `overlay` | the per-frame logic, the marker and the map gate | every mode against a mock host |
-| `command` | `//ffxidb square`, `//ffxidb coords …`, `//ffxidb track …`, `//ffxidb icons …` | every subcommand against a mock host |
+| `command` | `//ffxidb square`, `//ffxidb coords …`, `//ffxidb track …`, `//ffxidb icons …`, `//ffxidb full …` | every subcommand against a mock host |
 | `api` | the slot table | **matches `patch/rs_api.inc`** |
 
 These never touch a raw pointer. Game memory is reached through two traits:

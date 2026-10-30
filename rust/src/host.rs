@@ -3,9 +3,10 @@
 //! (`engine.rs`); tests implement it with a recording mock. Every method is
 //! one thing the old assembly did through a vtable or a raw field.
 
+use crate::full::View;
 use crate::layout::Frame;
 use crate::marker::{ColorVertex, Minimap};
-use crate::poi::Entry;
+use crate::poi::{Entry, MapRecord};
 use crate::sprites::IconArt;
 use crate::widescan::Tracking;
 
@@ -58,6 +59,8 @@ pub enum Diag {
     Track,
     /// `icons debug`: the point-of-interest addresses, table state, entries.
     Icons,
+    /// `full debug`: screen size, geometry, pan and zoom, the saved view.
+    Full,
 }
 
 pub trait Host {
@@ -67,6 +70,18 @@ pub trait Host {
     /// Square art is embedded and its sprites were built.
     fn square_art_ready(&self) -> bool;
     fn frame(&self) -> Frame;
+    /// The stock view fields the full-screen map rewrites.
+    fn read_view(&self) -> View;
+    fn set_view(&mut self, v: &View);
+    /// Shift the view centre RenderImpl stored this frame (texture units).
+    fn shift_center_uv(&mut self, du: f32, dv: f32);
+    /// Move the frame quad's origin (`+0x00`/`+0x04`) by screen px; the
+    /// stock player marker is placed from it.
+    fn offset_frame_origin(&mut self, dx: f32, dy: f32);
+    /// The back buffer's size in px, None when unreadable.
+    fn screen_size(&self) -> Option<(f32, f32)>;
+    /// Store the pointer position the way MouseImpl does on every event.
+    fn set_mouse(&mut self, x: f32, y: f32);
     fn ui_scale(&self) -> f32;
     /// Last pointer position, screen px.
     fn mouse(&self) -> (f32, f32);
@@ -82,6 +97,9 @@ pub trait Host {
     /// The zone id and submap index the plugin's map is showing (what
     /// UpdateImpl stored), None before the first map load.
     fn current_map(&self) -> Option<(u16, u32)>;
+    /// The plugin's map record for a zone and submap (the stock lookup),
+    /// None when it has no map there.
+    fn map_record(&self, zone: u16, submap: u32) -> Option<MapRecord>;
 
     // --- drawing on the minimap --------------------------------------------
     /// Draw a solid-colour triangle list (3 vertices per triangle) in screen
@@ -107,6 +125,11 @@ pub trait Host {
     /// The tracking struct, or None when it cannot be found (client build
     /// not matched) or there is no game state yet.
     fn widescan_tracking(&mut self) -> Option<Tracking>;
+
+    // --- the game's gamepad state -------------------------------------------
+    /// The logical buttons held this poll (`pad::read_held`), or None when
+    /// the client build is not matched or there is no input object yet.
+    fn pad_held(&mut self) -> Option<u64>;
 
     // --- settings tree and file -------------------------------------------
     fn settings_get_bool(&self, key: &str) -> bool;

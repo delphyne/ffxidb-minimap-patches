@@ -1,4 +1,4 @@
-//! The patch's blocks (`<Coords>`, `<Track>`, `<Icons>`) in `settings/FFXIDB.xml`.
+//! The patch's blocks (`<Coords>`, `<Track>`, `<Icons>`, `<Full>`) in `settings/FFXIDB.xml`.
 //!
 //! The stock settings tree is flat and its section loader keeps only elements
 //! whose first child is a text node, so a nested block is skipped. The shim
@@ -16,7 +16,7 @@ use crate::mem::Mem;
 use crate::msvc::read_string;
 use crate::offsets::tixml::*;
 use crate::parse::ieq;
-use crate::settings::{Block, Coords, Icons, Track};
+use crate::settings::{Block, Coords, Full, Icons, Track};
 
 /// Upper bound on children visited, so a corrupt tree cannot hang the load.
 const MAX_CHILDREN: usize = 256;
@@ -67,8 +67,12 @@ pub fn load_element(
     coords: &mut Coords,
     track: &mut Track,
     icons: &mut Icons,
+    full: &mut Full,
 ) -> bool {
-    load_block(mem, elem, coords) || load_block(mem, elem, track) || load_block(mem, elem, icons)
+    load_block(mem, elem, coords)
+        || load_block(mem, elem, track)
+        || load_block(mem, elem, icons)
+        || load_block(mem, elem, full)
 }
 
 /// Where the block is written. Handles are TinyXML node pointers on the
@@ -96,10 +100,12 @@ pub fn write_blocks(
     coords: &Coords,
     track: &Track,
     icons: &Icons,
+    full: &Full,
 ) {
     write_block(sink, parent, coords);
     write_block(sink, parent, track);
     write_block(sink, parent, icons);
+    write_block(sink, parent, full);
 }
 
 #[cfg(test)]
@@ -219,7 +225,8 @@ pub mod tests {
             coords,
             &mut c,
             &mut t,
-            &mut Icons::default()
+            &mut Icons::default(),
+            &mut Full::default()
         ));
         assert_eq!(t, Track::default());
         assert!(c.enabled);
@@ -247,7 +254,8 @@ pub mod tests {
             x,
             &mut c,
             &mut t,
-            &mut Icons::default()
+            &mut Icons::default(),
+            &mut Full::default()
         ));
         assert_eq!(c, Coords::default());
         assert_eq!(t, Track::default());
@@ -281,7 +289,8 @@ pub mod tests {
             track,
             &mut c,
             &mut t,
-            &mut Icons::default()
+            &mut Icons::default(),
+            &mut Full::default()
         ));
         assert_eq!(
             t,
@@ -330,7 +339,16 @@ pub mod tests {
 
         let mut b = TreeBuilder::new();
         let global = b.element("global");
-        write_blocks(&mut b, global, &saved, &saved_track, &saved_icons);
+        let mut saved_full = Full::default();
+        saved_full.set(0, b"150").unwrap();
+        write_blocks(
+            &mut b,
+            global,
+            &saved,
+            &saved_track,
+            &saved_icons,
+            &saved_full,
+        );
 
         let block = b.mem.u32(global + FIRST_CHILD);
         assert_eq!(node_value(&b.mem, block), b"Coords");
@@ -338,7 +356,9 @@ pub mod tests {
         assert_eq!(node_value(&b.mem, track_block), b"Track");
         let icons_block = b.mem.u32(track_block + NEXT_SIBLING);
         assert_eq!(node_value(&b.mem, icons_block), b"Icons");
-        assert_eq!(b.mem.u32(icons_block + NEXT_SIBLING), 0);
+        let full_block = b.mem.u32(icons_block + NEXT_SIBLING);
+        assert_eq!(node_value(&b.mem, full_block), b"Full");
+        assert_eq!(b.mem.u32(full_block + NEXT_SIBLING), 0);
         // every key present, in order, each with exactly one text child
         let mut child = b.mem.u32(block + FIRST_CHILD);
         for key in KEYS {
@@ -362,7 +382,8 @@ pub mod tests {
             block,
             &mut loaded,
             &mut loaded_track,
-            &mut Icons::default()
+            &mut Icons::default(),
+            &mut Full::default()
         ));
         assert_eq!(loaded, saved);
         assert_eq!(
@@ -375,7 +396,8 @@ pub mod tests {
             track_block,
             &mut loaded,
             &mut loaded_track,
-            &mut Icons::default()
+            &mut Icons::default(),
+            &mut Full::default()
         ));
         assert_eq!(loaded_track, saved_track);
         let mut loaded_icons = Icons::default();
@@ -384,8 +406,19 @@ pub mod tests {
             icons_block,
             &mut loaded,
             &mut loaded_track,
-            &mut loaded_icons
+            &mut loaded_icons,
+            &mut Full::default()
         ));
         assert_eq!(loaded_icons, saved_icons);
+        let mut loaded_full = Full::default();
+        assert!(load_element(
+            &b.mem,
+            full_block,
+            &mut loaded,
+            &mut loaded_track,
+            &mut loaded_icons,
+            &mut loaded_full
+        ));
+        assert_eq!(loaded_full, saved_full);
     }
 }

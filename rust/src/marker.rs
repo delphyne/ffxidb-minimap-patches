@@ -52,6 +52,24 @@ impl Minimap {
     }
 }
 
+impl Minimap {
+    /// The map pixel under a screen position (the inverse of `to_screen`).
+    pub fn to_map(&self, screen: (f32, f32)) -> Option<(f32, f32)> {
+        if !(self.u_per_map_px > 0.0) || !self.u_per_screen_px.is_finite() {
+            return None;
+        }
+        let x = ((screen.0 - self.center.0) * self.u_per_screen_px + self.player_uv.0)
+            / self.u_per_map_px;
+        let y = ((screen.1 - self.center.1) * self.u_per_screen_px + self.player_uv.1)
+            / self.u_per_map_px;
+        if x.is_finite() && y.is_finite() {
+            Some((x, y))
+        } else {
+            None
+        }
+    }
+}
+
 /// Keep `p` within `limit` of `center`: unchanged when it already is, else
 /// moved along its direction onto the boundary (a circle, or a square when
 /// `square`). Returns the position and whether it was pinned.
@@ -146,6 +164,13 @@ mod tests {
             ..v
         };
         assert_eq!(unset.to_screen((300.0, 180.0)), None);
+        assert!(close(v.to_map((520.0, 390.0)).unwrap(), (310.0, 175.0)));
+        assert!(close(v.to_map((500.0, 400.0)).unwrap(), (300.0, 180.0)));
+        let flat = Minimap {
+            u_per_map_px: 0.0,
+            ..v
+        };
+        assert_eq!(flat.to_map((500.0, 400.0)), None);
     }
 
     #[test]

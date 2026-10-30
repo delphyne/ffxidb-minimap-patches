@@ -17,7 +17,7 @@
 /// Bumped whenever the table layout changes. The cave passes it to
 /// `ffxidb_rs_api`; on a mismatch the DLL returns null and the shim falls
 /// back to stock behaviour for every hook.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 3;
 
 /// Sprite selector for `sprite_texture`.
 pub const TEX_MASK: u32 = 0;
@@ -58,10 +58,29 @@ pub struct ApiTable {
     /// the overlay has already been drawn here if it should be), 0 to draw
     /// as usual.
     pub map_gate: extern "system" fn(this: u32) -> u32,
+    /// From the entry of `FfxiDB::MouseImpl`, for every mouse event:
+    /// `kind` (0 move, 1 left down, 2 left up, 10 wheel), `delta` (wheel),
+    /// `flag` (non-zero: already handled elsewhere), `x`/`y` (f32 bits,
+    /// screen px). Returns 1 when the full-screen map consumed the event
+    /// (the shim then returns "handled" without running the stock handler),
+    /// 0 to run the stock handler.
+    pub mouse:
+        extern "system" fn(this: u32, kind: u32, delta: u32, flag: u32, x: u32, y: u32) -> u32,
+    /// From `RenderImpl`, right after it stored the player's texture
+    /// position (the view centre): shift it by the full map's pan.
+    pub pan: extern "system" fn(this: u32),
+    /// From the plugin's `OnKey` virtual (the vtable slot the patch points
+    /// at the cave), for every key Windower's window hook sees: `plugin`
+    /// is the plugin object (not the minimap state), `key` the DirectInput
+    /// key code, `flags` the modifier/pressed byte
+    /// ([`crate::offsets::windower::KEY_PRESSED`]), `blocked` non-zero when
+    /// an earlier plugin already took the key. Returns 1 to block the key
+    /// from the game (the full-screen map's close key), 0 to pass it on.
+    pub key: extern "system" fn(plugin: u32, key: u32, flags: u32, blocked: u32) -> u32,
 }
 
 /// Slot names in table order, as `patch/rs_api.inc` spells them.
-pub const SLOTS: [&str; 10] = [
+pub const SLOTS: [&str; 13] = [
     "RS_INIT",
     "RS_APPLY",
     "RS_COMMAND",
@@ -72,6 +91,9 @@ pub const SLOTS: [&str; 10] = [
     "RS_LOAD_ELEM",
     "RS_SAVE_GLOBAL",
     "RS_MAP_GATE",
+    "RS_MOUSE",
+    "RS_PAN",
+    "RS_KEY",
 ];
 
 #[cfg(test)]

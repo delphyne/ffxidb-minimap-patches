@@ -43,6 +43,22 @@ enabled):
   byte signature Windower's LuaCore uses, so it follows client updates
   (docs/plugin-internals.md "Wide scan"). **Built 2026-10-22, not yet run in
   game**; `//ffxidb track debug` prints what it resolved and drew.
+- **Full-screen map** — `//ffxidb full` (or `fs`) toggles the minimap into
+  a full-screen map drawn over everything else: the same renderer, so the
+  map image, entity dots, hover labels, ranges, the tracking marker and the
+  points of interest all come along, without the ring or mask. Drag with
+  the mouse to pan, use the wheel to zoom about the pointer; `full zoom+`
+  / `zoom-` and `full center` do the same from the keyboard (bind them
+  with Windower's `bind`). It opens showing the whole map; `full zoom
+  <percent of fit>` sets the opening zoom and persists as a `<Full>` block.
+  The coordinate overlay, when enabled, follows the pointer on it. Two new
+  hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
+  RenderImpl's view-centre store (the pan). Escape closes it (`full
+  closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
+  vtable slot is repointed for this), and so can a gamepad button: run
+  `full pad`, press your cancel button, note the index it prints, then
+  `full cancelbutton <index>` (saved). Verified in game 2026-10-30 up to
+  the mouse; the key and button closing are built, not yet run.
 - **Map points of interest** — `//ffxidb icons on`. The icons the game's
   full-screen map shows (home points, telepoints, survival guides,
   waypoints, cavernous maws, Eschan portals, ethereal ingresses, zone lines
@@ -88,6 +104,7 @@ rust/                 ffxidb_rs.dll: every feature, parser and layout rule
   src/overlay.rs, command.rs, layout.rs, ...   host-independent logic + tests
   src/widescan.rs, sig.rs, marker.rs           the tracking marker: state, signature, geometry
   src/poi.rs, sprites.rs, icons.rs             the game's map points of interest: table fetch, the client's icon art, glyph fallback
+  src/full.rs                                  the full-screen map: geometry, pan, zoom, mouse
   src/engine.rs       the only code that dereferences game memory
 patch/
   cave.asm            the shim (NASM): loader + hook stubs, no logic

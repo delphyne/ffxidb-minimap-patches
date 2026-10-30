@@ -50,6 +50,8 @@ org CAVE_VA
 %define R_cmd_done  STOCK(0x070b64)   ; dispatcher success epilogue (sets al=1, returns)
 %define R_load_next STOCK(0x03b51d)   ; settings loader: advance to the next sibling node
 %define R_load_cont STOCK(0x03b3f6)   ; settings loader: continue with the element's first child (ecx)
+%define R_mouse_cont STOCK(0x072546)  ; MouseImpl: after its first three instructions
+%define R_pan_cont   STOCK(0x070c7e)  ; RenderImpl: after the SetRenderState call that follows the centre store
 
 %define PATH_WCHARS    260            ; g_path capacity (MAX_PATH), UTF-16 units
 %define DLLNAME_WCHARS 14             ; "ffxidb_rs.dll" + NUL, UTF-16 units (checked below)
@@ -308,7 +310,9 @@ co_render:
     ret
 
 ; =====================================================================
-;  cave_unload -- from FfxiDB::OnUnload (hook at 0x1006a476). ecx = this.
+;  cave_unload -- from FfxiDB::OnUnload (hook at 0x1006a476). ecx = the
+;  PLUGIN OBJECT (a virtual override), not the minimap state the other
+;  hooks pass; the Rust side adds 0x148 (offsets::this::PLUGIN_TO_MINIMAP).
 ;  Displaced: mov word [ecx+0x380],0; the stock code then expects
 ;  eax = [ecx+0x378].
 ;  After the Rust side has torn down, the companion is FreeLibrary'd so a
@@ -413,6 +417,88 @@ cave_mapgate:
     ret
 
 ; =====================================================================
+;  cave_mouse -- entry of FfxiDB::MouseImpl (hook at 0x10072540, jmp).
+;  thiscall: ecx = this, [esp] = return address, then kind, delta, flag,
+;  x, y (ret 0x14). The Rust side consumes the event while the full-screen
+;  map is on (drag = pan, wheel = zoom) and answers 1; the stub then
+;  returns "handled" (al = 1, as the stock does) without the stock
+;  handler. Otherwise the displaced prologue runs and the stock continues.
+;  Displaced: push ebx; mov ebx,esp; sub esp,8.
+; =====================================================================
+cave_mouse:
+    pushad
+    call    rs_ensure
+    test    eax, eax
+    jz      .stock
+    lea     ebx, [esp+32]               ; the frame as MouseImpl saw it: [ebx] = return address
+    push    dword [ebx+0x14]            ; y
+    push    dword [ebx+0x10]            ; x
+    push    dword [ebx+0x0c]            ; flag
+    push    dword [ebx+0x08]            ; delta
+    push    dword [ebx+0x04]            ; kind
+    push    dword [esp+24+20]           ; this (ecx as pushad saved it, 5 pushes above it)
+    call    [eax+RS_MOUSE]              ; -> eax: 1 consumed
+    test    eax, eax
+    jz      .stock
+    popad
+    mov     eax, 1                      ; handled
+    ret     0x14
+.stock:
+    popad
+    push    ebx                         ; displaced
+    mov     ebx, esp
+    sub     esp, 8
+    jmp     R_mouse_cont
+
+; =====================================================================
+;  cave_pan -- RenderImpl, right after it stored the player's texture
+;  position at [esi+0xa8]/[esi+0xac] (hook at 0x10070c76, jmp). esi = this,
+;  eax = the device, three SetRenderState arguments already pushed; the
+;  xmm registers are dead (the displaced call clobbers them anyway).
+;  Displaced: mov eax,[eax]; call [eax+0xc8].
+; =====================================================================
+cave_pan:
+    pushad
+    call    rs_ensure
+    test    eax, eax
+    jz      .d
+    push    esi
+    call    [eax+RS_PAN]                ; pan(this)
+.d:
+    popad
+    mov     eax, [eax]                  ; displaced
+    call    [eax+0xc8]                  ; displaced (stdcall: pops its arguments)
+    jmp     R_pan_cont
+
+; =====================================================================
+;  cave_key -- the plugin's OnKey virtual (FfxiDB vtable slot +0x78,
+;  which the stock left at WindowerPlugin::OnKey's `return 0`; the patcher
+;  repoints the slot here). thiscall: ecx = the plugin object, args key,
+;  flags, blocked (ret 0xc); al != 0 blocks the key from the game. The
+;  Rust side closes the full-screen map on its close key.
+; =====================================================================
+cave_key:
+    pushad
+    call    rs_ensure
+    test    eax, eax
+    jz      .stock
+    lea     ebx, [esp+32]               ; [ebx] = return address
+    push    dword [ebx+0x0c]            ; blocked
+    push    dword [ebx+0x08]            ; flags
+    push    dword [ebx+0x04]            ; key
+    push    dword [esp+12+24]           ; this (ecx as pushad saved it, 3 pushes above it)
+    call    [eax+RS_KEY]                ; -> eax: 1 block
+    test    eax, eax
+    jz      .stock
+    popad
+    mov     eax, 1
+    ret     0x0c
+.stock:
+    popad
+    xor     eax, eax                    ; the default: not handled
+    ret     0x0c
+
+; =====================================================================
 ;  data
 ; =====================================================================
 align 16
@@ -461,7 +547,8 @@ co_help:
     db "    \cs(255,255,255)co|coords [<setting> [<value>]]\cr - Shows or sets the coordinate overlay: enabled, font, fontsize, textcolor, backgroundcolor, x, y, valign, halign, hideonmap, followonmap, mapx, mapy, mapw, maph.", 10
     db "    \cs(255,255,255)co|coords mapcal [<L-N>|reset]\cr - Calibrates the full-screen map for pointer coordinates (two samples).", 10
     db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size.", 10
-    db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph)."
+    db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph), opacity.", 10
+    db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|closekey <code>|zoom+|zoom-|center|player]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape closes it."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

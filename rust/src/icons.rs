@@ -24,6 +24,28 @@ pub fn color(kind: Kind) -> u32 {
     }
 }
 
+/// `c` with its alpha scaled to `pct` percent.
+pub fn with_opacity(c: u32, pct: u32) -> u32 {
+    let a = (c >> 24) * pct.min(100) / 100;
+    (a << 24) | (c & 0x00ff_ffff)
+}
+
+/// The diffuse colour for the client's art: neutral grey (the game's
+/// doubling draw) at the opacity, dimmed and more translucent when locked.
+pub fn art_diffuse(unlocked: bool, pct: u32) -> u32 {
+    use crate::offsets::{ICON_ART_ALPHA, ICON_ART_RGB, ICON_LOCKED_ALPHA_PCT, ICON_LOCKED_RGB};
+    let pct = pct.min(100);
+    let (rgb, a) = if unlocked {
+        (ICON_ART_RGB, ICON_ART_ALPHA * pct / 100)
+    } else {
+        (
+            ICON_LOCKED_RGB,
+            ICON_ART_ALPHA * pct * ICON_LOCKED_ALPHA_PCT / 10_000,
+        )
+    };
+    (a << 24) | (rgb << 16) | (rgb << 8) | rgb
+}
+
 /// A locked entry (home point not yet registered, guide not yet read) keeps
 /// its shape in a dimmed, translucent grey, as the client greys its icon.
 pub fn locked_color(c: u32) -> u32 {
@@ -199,6 +221,22 @@ mod tests {
         assert!(g[n..].iter().all(|p| p.color == 0x80ff_0000));
         assert_eq!(bbox(&g[..n]).1, -12.0);
         assert_eq!(bbox(&g[n..]).1, -10.0);
+    }
+
+    #[test]
+    fn opacity_scales_alpha_and_art_diffuse_is_neutral() {
+        assert_eq!(with_opacity(0xff12_3456, 50), 0x7f12_3456);
+        assert_eq!(with_opacity(0xff12_3456, 100), 0xff12_3456);
+        assert_eq!(with_opacity(0x8012_3456, 0), 0x0012_3456);
+        assert_eq!(
+            art_diffuse(true, 100),
+            0x8080_8080,
+            "0x80 is neutral for MODULATE2X"
+        );
+        assert_eq!(art_diffuse(true, 50), 0x4080_8080);
+        let l = art_diffuse(false, 100);
+        assert_eq!(l & 0x00ff_ffff, 0x0048_4848);
+        assert_eq!(l >> 24, 0x80 * 60 / 100);
     }
 
     #[test]

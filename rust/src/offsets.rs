@@ -3,8 +3,17 @@
 //! `ff0f1df1...`), and the FFXiMain.dll of 2026-10-21. The sources and the
 //! reasoning are in docs/plugin-internals.md; this file only restates them.
 
-/// Fields of the `FfxiDB` object (`this`).
+/// Fields of the minimap state (`this` of RenderImpl, MouseImpl, the
+/// command dispatcher, ApplySettings and LoadMapForZone). It lies
+/// `PLUGIN_TO_MINIMAP` bytes into the 0x390-byte plugin object that
+/// `CreateInstance` allocates; the plugin object itself (vtable at +0, the
+/// Windower core at +4, the chat service at +8, the settings tree at
+/// +0xb8) is what the virtual overrides such as OnUnload get in `ecx`, and
+/// `CORE` here points back at it.
 pub mod this {
+    /// Plugin object -> minimap state (`FfxiDB::FfxiDB`: the base ctor runs
+    /// on `this + 0x148`; OnCommand hands the dispatcher `this + 0x148`).
+    pub const PLUGIN_TO_MINIMAP: u32 = 0x148;
     pub const FRAME_LEFT: u32 = 0x000; // f32, screen px, top-left of the frame quad
     pub const FRAME_TOP: u32 = 0x004;
     pub const PPU: u32 = 0x008; // f32, pixels per unit (Scale * UI scale)
@@ -12,7 +21,8 @@ pub mod this {
     pub const MAP_U_PER_SCREEN_PX: u32 = 0x018; // f32, texture u per screen px (1/512 / zoom * 0.5)
     pub const CENTER_X: u32 = 0x01c; // f32, minimap centre, screen px (FRAME_LEFT + w/2)
     pub const CENTER_Y: u32 = 0x020;
-    pub const DIAMETER: u32 = 0x024; // f32, map diameter in units; clip radius = DIAMETER * PPU / 2
+    pub const DIAMETER: u32 = 0x024; // f32, map quad width in units; clip radius = DIAMETER * PPU / 2; also the UV window on both axes
+    pub const MAP_H: u32 = 0x028; // f32, map quad height in units (RenderImpl `param_1[10]`; the quad is DIAMETER x MAP_H units)
     pub const FRAME_W: u32 = 0x0a0; // f32, frame width in units
     pub const FRAME_H: u32 = 0x0a4;
     pub const PLAYER_U: u32 = 0x0a8; // f32, player map px * MAP_U_PER_PX (set by RenderImpl)
@@ -25,13 +35,43 @@ pub mod this {
     pub const FRAME_SPRITE: u32 = 0x108;
     pub const TEX_FACTORY: u32 = 0x210; // POINTER to a holder {[0] factory, [8] device}
     pub const SUBMAP: u32 = 0x22c; // u32, the player's current submap index (UpdateImpl stores it)
-    pub const CORE: u32 = 0x230; // core/render context
+    pub const CORE: u32 = 0x230; // the plugin object (services, settings tree); OnUnload reads it as `[plugin+0x378]`
     pub const MAP_LOADED: u32 = 0x238; // byte
-    pub const CORE_UNLOAD: u32 = 0x378; // the copy of the core pointer OnUnload uses
     pub const SQUARE_FLAG: u32 = 0x383; // byte, added by the patch (was padding)
 }
 
 /// Fields of the core context (`*(this + CORE)`).
+/// Windower's keyboard path (Hook.dll `10061860`, the window-procedure
+/// hook): every key goes to each plugin's `IPlugin::Key` slot as
+/// `(key, flags, blocked)`, where `key` is the DirectInput key code the
+/// virtual key was mapped to and `flags` a byte: bits 0..4 the modifier
+/// keys, bit 5 the chat input being active, bit 6 pressed (0 = released).
+/// A plugin returning non-zero blocks the key.
+pub mod windower {
+    pub const KEY_PRESSED: u32 = 0x40;
+    /// DirectInput key codes.
+    pub const DIK_ESCAPE: u32 = 0x01;
+}
+
+/// FFXiMain's gamepad state (see `pad.rs`). The input object's pointer
+/// global (`0c1c1d44` in the 2026-10-30 image) is embedded in every
+/// per-button accessor (`0be00d70`..`0be020a0`, one per logical bit),
+/// whose mode switch opens `mov eax,[ptr]; mov eax,[eax+0x238]; jmp;
+/// mov ecx,[ptr]; mov eax,[ecx+0x228]`. In the object: `+0x220` held
+/// (u64), `+0x228` presses this poll, `+0x238` presses with repeat,
+/// `+0x230` releases, `+0x248` the repeat timer, `+0x250..+0x253` the
+/// sticks. Bits 4..7 are the stick directions; buttons start at bit 8.
+pub mod pad {
+    pub const ACCESSOR_SIG: &str = "A1????????8B8038020000E9????????8B0D????????8B8128020000";
+    /// Offset of the pointer global inside a match.
+    pub const SIG_PTR: usize = 1;
+    /// Matches needed (the image has 22 accessors; all must agree).
+    pub const MIN_MATCHES: usize = 8;
+    pub const HELD: u32 = 0x220;
+    /// `CancelButton` value for "none".
+    pub const NO_BUTTON: u32 = 0xff;
+}
+
 pub mod core {
     pub const TEXT_SERVICE: u32 = 0x04;
     pub const CHAT_SERVICE: u32 = 0x08;
@@ -42,6 +82,16 @@ pub mod core {
     pub const SETTINGS_TREE: u32 = 0xb8;
 }
 
+/// The graphics-info object the text service's vtable slot 0 returns
+/// (`LoadMapForZone`: `obj = [[svc]+0](svc); ui_scale = [obj+0x3164] /
+/// [obj+0x316c]`).
+pub mod gfx {
+    pub const GET_INFO: u32 = 0x00; // text service vtable slot: (svc) -> object
+    pub const BACKBUF_W: u32 = 0x3164; // i32, back-buffer width ("d1")
+    pub const BACKBUF_H: u32 = 0x3168; // i32, back-buffer height (assumed to follow; `full debug` prints +0x3160..+0x3174)
+    pub const UI_W: u32 = 0x316c; // i32, UI width ("l1")
+}
+
 /// Stock FFXIDB routines, as RVAs from the DLL's load address.
 pub mod rva {
     pub const SETTINGS_NODE: u32 = 0x014600; // thiscall(tree, &std::string key) -> node
@@ -50,6 +100,7 @@ pub mod rva {
     pub const SPRITE_CREATE: u32 = 0x0675a0; // stdcall(out, device, factory, decoder): ends in `ret 0x10`
     pub const SPRITE_STORE: u32 = 0x0677e0; // thiscall(dest, &tmp)
     pub const MAP_COORDS: u32 = 0x022620; // thiscall(core+0x10, float out[2], entity)
+    pub const MAP_RECORD: u32 = 0x0225d0; // thiscall(core+0x10, u16 zone, u32 submap) -> record*, 0 if none
     pub const SAVE_ALL: u32 = 0x0238d0; // thiscall(tree): rewrite settings/FFXIDB.xml
     pub const XML_ELEM_CTOR: u32 = 0x075e70; // thiscall(temp, const char*) TiXmlElement
     pub const XML_COMMENT_CTOR: u32 = 0x013990; // thiscall(temp, const char*) TiXmlComment
@@ -130,6 +181,7 @@ pub mod device {
     pub const TSS_ALPHAARG2: u32 = 6;
     pub const TOP_SELECTARG1: u32 = 2;
     pub const TOP_MODULATE: u32 = 4;
+    pub const TOP_MODULATE2X: u32 = 5; // what the game's sprite draw uses (`FUN_0bdff300`): 0x80 = neutral
     pub const TA_DIFFUSE: u32 = 0;
     pub const TA_TEXTURE: u32 = 2;
 }
@@ -197,9 +249,13 @@ pub mod poi {
     pub const E_ZONE: usize = 0x04; // u16, 0 = empty slot
     pub const E_SUBMAP: usize = 0x06; // u8
     pub const E_UNLOCK: usize = 0x07; // u8, bit index into the kind's unlocked bitmap
-    pub const E_X: usize = 0x08; // i32, map px * 1000
-    pub const E_Y: usize = 0x0c; // i32
+    pub const E_X: usize = 0x08; // i32, world X (entity +4) in yalms * 1000
+    pub const E_Y: usize = 0x0c; // i32, world Y (entity +0xc) in yalms * 1000
     pub const COORD_SCALE: f32 = 0.001;
+    /// The plugin's map record (`FUN_100225d0`): scale byte, i16 offsets.
+    pub const REC_SCALE: u32 = 0x05;
+    pub const REC_OFF_X: u32 = 0x0a;
+    pub const REC_OFF_Y: u32 = 0x0c;
     /// Offsets of the per-kind "unlocked" bitmaps inside the ready block
     /// (`FUN_0beabc70..FUN_0beabdb0`: `test [block+off+id/32*4], 1<<(id%32)`),
     /// for kinds 0, 1, 2, 3, 9, 10 in that order (the map window's switch);
@@ -346,9 +402,15 @@ pub const PLUS_OUTLINE_UNITS: f32 = 1.0;
 
 /// Point-of-interest glyphs: the dark outline width, minimap units.
 pub const ICON_OUTLINE_UNITS: f32 = 1.0;
-/// Diffuse colour the client's icon art is modulated with when the point is
-/// locked (dim and translucent); unlocked art uses opaque white.
-pub const ICON_LOCKED_DIFFUSE: u32 = 0x9090_9090;
+/// The client's sprites are drawn with MODULATE2X, so a channel of 0x80 is
+/// neutral and the textures' alpha is on a 0..0x80 scale (drawn with a plain
+/// modulate they come out half transparent). Diffuse used for the icon art:
+/// neutral colour, alpha = `ICON_ART_ALPHA` × opacity; locked points are
+/// dimmed to `ICON_LOCKED_RGB` and get `ICON_LOCKED_ALPHA_PCT` of the alpha.
+pub const ICON_ART_RGB: u32 = 0x80;
+pub const ICON_ART_ALPHA: u32 = 0x80;
+pub const ICON_LOCKED_RGB: u32 = 0x48;
+pub const ICON_LOCKED_ALPHA_PCT: u32 = 60;
 
 /// Overlay constants.
 pub const OVERLAY_ELEMENT: &str = "__FFXIDB_COORDS__";

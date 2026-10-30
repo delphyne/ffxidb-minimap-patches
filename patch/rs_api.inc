@@ -9,7 +9,7 @@
 ; stdcall arguments (callee cleans the stack; arguments are pushed right to
 ; left, so the LAST argument listed below is pushed FIRST).
 
-%define RS_API_VERSION  1
+%define RS_API_VERSION  3
 
 %define RS_INIT         0x00    ; init(ffxidb_base)
 %define RS_APPLY        0x04    ; apply_settings(this)
@@ -21,3 +21,6 @@
 %define RS_LOAD_ELEM    0x1c    ; load_element(elem) -> eax: 1 consumed / 0 stock path
 %define RS_SAVE_GLOBAL  0x20    ; save_global(global_elem)
 %define RS_MAP_GATE     0x24    ; map_gate(this) -> eax: 1 skip the minimap draw / 0 draw
+%define RS_MOUSE        0x28    ; mouse(this, kind, delta, flag, x, y) -> eax: 1 consumed / 0 stock handler
+%define RS_PAN          0x2c    ; pan(this): shift the stored view centre by the full map's pan
+%define RS_KEY          0x30    ; key(plugin, key, flags, blocked) -> eax: 1 consumed (block the key) / 0 pass

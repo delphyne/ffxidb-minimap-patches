@@ -30,6 +30,7 @@ pub fn run(host: &mut RealHost, what: Diag, ov: &Overlay) {
         Diag::WatchStop => watch::stop(host),
         Diag::Track => track(host, ov),
         Diag::Icons => icons(host, ov),
+        Diag::Full => full(host, ov),
     }
 }
 
@@ -108,6 +109,16 @@ fn icons(host: &mut RealHost, ov: &Overlay) {
         ])
     ));
     let (zone, submap) = host.current_map().unwrap_or((0, 0xffff_ffff));
+    let rec = host.map_record(zone, submap);
+    host.print(&format!(
+        "ic dbg: record scale offx offy: {}",
+        line(&[
+            rec.is_some() as u32,
+            rec.map_or(0, |r| r.scale as u32),
+            rec.map_or(0, |r| r.off_x as i32 as u32),
+            rec.map_or(0, |r| r.off_y as i32 as u32),
+        ])
+    ));
     let (tz, pages, n) = st.table.as_ref().map_or((0, 0, 0), |t| {
         (t.zone as u32, t.pages, t.entries.len() as u32)
     });
@@ -168,21 +179,95 @@ fn icons(host: &mut RealHost, ov: &Overlay) {
         let block = st.block(&RealMem).unwrap_or(0);
         for e in t.on(zone, submap).take(10) {
             let unlocked = block != 0 && e.unlocked(&RealMem, block);
+            let (mx, my) = rec.map_or((f32::NAN, f32::NAN), |r| e.map_px(&r));
             host.print(&format!(
-                "ic dbg: {} id kind zone sub unlock x y ok: {}",
+                "ic dbg: {} id unlock ok x y -> map {} {}: {}",
                 e.kind().name(),
+                mx as i32,
+                my as i32,
                 line(&[
                     e.id as u32,
-                    e.kind as u32,
-                    e.zone as u32,
-                    e.submap as u32,
                     e.unlock as u32,
-                    e.x as u32,
-                    e.y as u32,
                     unlocked as u32,
+                    e.x as u32,
+                    e.y as u32
                 ])
             ));
         }
+    }
+}
+
+/// `full debug`: the screen, this frame's view, pan and zoom.
+fn full(host: &mut RealHost, ov: &Overlay) {
+    let info = crate::engine::gfx_info(host.this);
+    let raw: Vec<u32> = if info != 0 {
+        (0..6).map(|i| rd32(info + 0x3160 + i * 4)).collect()
+    } else {
+        vec![0; 6]
+    };
+    host.print(&format!(
+        "fu dbg: on zoom panx pany info+3160..3174: {}",
+        line(&[
+            ov.full.on as u32,
+            ov.full.zoom.to_bits(),
+            ov.full.pan.0.to_bits(),
+            ov.full.pan.1.to_bits(),
+            raw[0],
+            raw[1],
+            raw[2],
+            raw[3],
+            raw[4],
+            raw[5],
+        ])
+    ));
+    let pad = &host.glue.pad;
+    let ptr = pad.addrs.map_or(0, |a| a.state_ptr);
+    let obj = if ptr != 0 && readable(ptr, 4) { rd32(ptr) } else { 0 };
+    let held = if obj != 0 && readable(obj + crate::offsets::pad::HELD, 8) {
+        (rd32(obj + crate::offsets::pad::HELD), rd32(obj + crate::offsets::pad::HELD + 4))
+    } else {
+        (0, 0)
+    };
+    host.print(&format!(
+        "fu dbg: pad checked stateptr obj held.lo held.hi closekey cancelbutton: {}",
+        line(&[
+            pad.checked as u32,
+            ptr,
+            obj,
+            held.0,
+            held.1,
+            ov.full_cfg.close_key,
+            ov.full_cfg.cancel_button,
+        ])
+    ));
+    let v = host.read_view();
+    host.print(&format!(
+        "fu dbg: view left top ppu u/spx cx cy diameter maph framew: {}",
+        line(&[
+            v.left.to_bits(),
+            v.top.to_bits(),
+            v.ppu.to_bits(),
+            v.u_per_screen_px.to_bits(),
+            v.center.0.to_bits(),
+            v.center.1.to_bits(),
+            v.diameter.to_bits(),
+            v.map_h.to_bits(),
+            v.frame.0.to_bits(),
+        ])
+    ));
+    if let Some((s, sq)) = ov.full.saved {
+        host.print(&format!(
+            "fu dbg: saved left top ppu u/spx cx cy square: {}",
+            line(&[
+                s.left.to_bits(),
+                s.top.to_bits(),
+                s.ppu.to_bits(),
+                s.u_per_screen_px.to_bits(),
+                s.center.0.to_bits(),
+                s.center.1.to_bits(),
+                sq as u32,
+            ])
+        ));
     }
 }
 

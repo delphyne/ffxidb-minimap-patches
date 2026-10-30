@@ -32,6 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # in-place hooks: va -> (expected original bytes, patch-kind, cave-label)
 #   'call5' : 5-byte call rel32 + NOPs to fill the original slot
 #   'jmp5'  : 5-byte jmp  rel32 + NOPs to fill the original slot
+#   'ptr'   : a 4-byte absolute pointer (a vtable slot) repointed at the cave;
+#             the slot must already carry a stock base relocation
 HOOKS = {
     0x10072479: (bytes.fromhex('8b45ec83f80f'),             'call5', 'cave_apply'),    # ApplySettings
     0x10070a54: (bytes.fromhex('8b7dcc8d75c0'),             'jmp5',  'cave_command'),  # dispatcher fallthrough
@@ -44,6 +46,9 @@ HOOKS = {
     0x1003b3eb: (bytes.fromhex('8b4f1885c90f8427010000'),   'jmp5',  'co_load_hook'),  # settings section loader (<Coords> block)
     0x100239e2: (bytes.fromhex('8985bcfdffff'),             'call5', 'cave_save'),     # full settings rewrite (<global> created)
     0x10070bbc: (bytes.fromhex('80be3802000000'),           'call5', 'cave_mapgate'),  # RenderImpl 'map loaded' check: skip the draw while the game map is open
+    0x10072540: (bytes.fromhex('538bdc83ec08'),             'jmp5',  'cave_mouse'),    # MouseImpl entry: the full-screen map owns the mouse
+    0x10070c76: (bytes.fromhex('8b00ff90c8000000'),         'jmp5',  'cave_pan'),      # RenderImpl, after the view centre is stored: apply the pan
+    0x100b553c: (bytes.fromhex('c0770710'),                 'ptr',   'cave_key'),      # FfxiDB vtable slot OnKey (+0x78): WindowerPlugin::OnKey default -> the cave
 }
 # help text: the stock copies 0x43f bytes from .rdata 0x100ad5f8 with
 # `mov ecx,0x10f; rep movsd; movsw; movsb` at two sites (OnLoad 0x1006a3d8..,
@@ -131,7 +136,10 @@ def main():
     # placed after the code in .sqmod; the directory is repointed to it.
     old_rva, old_size = struct.unpack_from('<II', d, reloc_dir)
     old_tab = bytes(d[va_off(base + old_rva) : va_off(base + old_rva) + old_size])
-    walk_reloc_table(old_tab)   # sanity: it must parse exactly to its size
+    stock_relocs = walk_reloc_table(old_tab)   # sanity: it must parse exactly to its size
+    for va, (orig, kind, label) in HOOKS.items():
+        if kind == 'ptr' and va - base not in stock_relocs:
+            die('pointer hook %08x has no stock base relocation' % va)
     cave_rva = cave_va - base
     tab_off = align(len(code), 4)
     table = old_tab + reloc_blocks([cave_rva + o for o in abs_offs])
@@ -156,7 +164,9 @@ def main():
     for va, (orig, kind, label) in HOOKS.items():
         o = va_off(va)
         target = syms[label]
-        if orig is None:               # dot-clip window
+        if kind == 'ptr':              # a vtable slot: the loader relocates it
+            struct.pack_into('<I', d, o, target)
+        elif orig is None:             # dot-clip window
             n = DOTCLIP_END - va
             rel = target - (va + 5)
             d[o:o+n] = b'\xe9' + struct.pack('<i', rel) + b'\x90' * (n - 5)
@@ -293,7 +303,8 @@ def walk_reloc_table(tab):
 
 def verify(path, cave_va, syms, cave_reloc_rvas, old_tab):
     """Self-check the written file: every hook site must now hold a 5-byte
-    rel32 branch whose target is exactly its cave label, the cave's new
+    rel32 branch whose target is exactly its cave label (or, for a pointer
+    hook, the label's address), the cave's new
     section must be present and mapped, and the relocation directory must
     carry the stock table plus exactly the cave's absolute references."""
     d = open(path, 'rb').read()
@@ -316,6 +327,10 @@ def verify(path, cave_va, syms, cave_reloc_rvas, old_tab):
 
     for va, (orig, kind, label) in HOOKS.items():
         o = off(va)
+        if kind == 'ptr':
+            if struct.unpack_from('<I', d, o)[0] != syms[label]:
+                die('verify: pointer hook %08x does not hold %s' % (va, label))
+            continue
         op = d[o]
         if op not in (0xE8, 0xE9):
             die('verify: hook %08x not a branch' % va)

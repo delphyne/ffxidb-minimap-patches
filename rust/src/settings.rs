@@ -1,4 +1,4 @@
-//! The patch's settings blocks (`<Coords>`, `<Track>` and `<Icons>`): the values, their
+//! The patch's settings blocks (`<Coords>`, `<Track>`, `<Icons>` and `<Full>`): the values, their
 //! canonical names and order (which is also the order they are written to
 //! the file), parsing from text and formatting back to text. [`Block`] is
 //! what the file reader/writer and the commands need from each.
@@ -319,12 +319,20 @@ impl Block for Track {
 // ---------------------------------------------------------------------------
 // <Icons>: the game's map points of interest on the minimap
 
-pub const ICONS_KEYS: [&str; 5] = ["Enabled", "Size", "ShowLocked", "ShowExits", "Style"];
+pub const ICONS_KEYS: [&str; 6] = [
+    "Enabled",
+    "Size",
+    "ShowLocked",
+    "ShowExits",
+    "Style",
+    "Opacity",
+];
 pub const I_ENABLED: usize = 0;
 pub const I_SIZE: usize = 1;
 pub const I_SHOWLOCKED: usize = 2;
 pub const I_SHOWEXITS: usize = 3;
 pub const I_STYLE: usize = 4;
+pub const I_OPACITY: usize = 5;
 
 /// What the icons are drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,6 +373,8 @@ pub struct Icons {
     /// Draw zone lines and floor changes.
     pub show_exits: bool,
     pub style: IconStyle,
+    /// 0..100, the icons' opacity.
+    pub opacity: u32,
 }
 
 impl Default for Icons {
@@ -375,6 +385,7 @@ impl Default for Icons {
             show_locked: true,
             show_exits: true,
             style: IconStyle::Game,
+            opacity: 100,
         }
     }
 }
@@ -402,6 +413,13 @@ impl Block for Icons {
             I_SHOWLOCKED => self.show_locked = parse_bool(value).ok_or(BadValue)?,
             I_SHOWEXITS => self.show_exits = parse_bool(value).ok_or(BadValue)?,
             I_STYLE => self.style = IconStyle::parse(value).ok_or(BadValue)?,
+            I_OPACITY => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if v > 100 {
+                    return Err(BadValue);
+                }
+                self.opacity = v;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -415,6 +433,96 @@ impl Block for Icons {
             I_SHOWLOCKED => b(self.show_locked),
             I_SHOWEXITS => b(self.show_exits),
             I_STYLE => self.style.name().to_string(),
+            I_OPACITY => self.opacity.to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// <Full>: the full-screen map
+
+pub const FULL_KEYS: [&str; 3] = ["Zoom", "CloseKey", "CancelButton"];
+pub const F_ZOOM: usize = 0;
+pub const F_CLOSE_KEY: usize = 1;
+pub const F_CANCEL_BUTTON: usize = 2;
+
+/// The zoom the full-screen map opens with, screen px per map px, as a
+/// percentage of the fit (0 = fit the whole map), and the key that closes
+/// it (a DirectInput key code; 0 = none, default Escape), and the gamepad
+/// button that closes it (a logical button bit index 0..63 in the game's
+/// pad state, `NO_BUTTON` = none; `full pad` shows the indexes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Full {
+    pub zoom: u32,
+    pub close_key: u32,
+    pub cancel_button: u32,
+}
+
+impl Default for Full {
+    fn default() -> Self {
+        Full {
+            zoom: 0,
+            close_key: crate::offsets::windower::DIK_ESCAPE,
+            cancel_button: crate::offsets::pad::NO_BUTTON,
+        }
+    }
+}
+
+impl Full {
+    pub fn find_key(name: &[u8]) -> Option<usize> {
+        <Full as Block>::key(name)
+    }
+}
+
+impl Block for Full {
+    const NAME: &'static str = "Full";
+    const KEYS: &'static [&'static str] = &FULL_KEYS;
+
+    fn set(&mut self, idx: usize, value: &[u8]) -> Result<(), BadValue> {
+        match idx {
+            F_ZOOM => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if v > 10_000 {
+                    return Err(BadValue);
+                }
+                self.zoom = v;
+            }
+            F_CLOSE_KEY => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if v > 0xff {
+                    return Err(BadValue);
+                }
+                self.close_key = v;
+            }
+            F_CANCEL_BUTTON => {
+                let lower = value.to_ascii_lowercase();
+                self.cancel_button = if lower == b"none" || lower == b"off" {
+                    crate::offsets::pad::NO_BUTTON
+                } else {
+                    let v = parse_uint(value).ok_or(BadValue)?;
+                    if v > 63 {
+                        return Err(BadValue);
+                    }
+                    v
+                };
+            }
+            _ => return Err(BadValue),
+        }
+        Ok(())
+    }
+
+    fn format(&self, idx: usize) -> String {
+        match idx {
+            F_ZOOM => self.zoom.to_string(),
+            F_CLOSE_KEY => self.close_key.to_string(),
+            F_CANCEL_BUTTON => {
+                if self.cancel_button == crate::offsets::pad::NO_BUTTON {
+                    "none".to_string()
+                } else {
+                    self.cancel_button.to_string()
+                }
+            }
             _ => String::new(),
         }
     }
@@ -610,6 +718,7 @@ mod tests {
         u.set(I_SHOWLOCKED, b"false").unwrap();
         u.set(I_SHOWEXITS, b"off").unwrap();
         u.set(I_STYLE, b"GLYPH").unwrap();
+        u.set(I_OPACITY, b"70").unwrap();
         assert_eq!(
             u,
             Icons {
@@ -617,7 +726,8 @@ mod tests {
                 size: 12,
                 show_locked: false,
                 show_exits: false,
-                style: IconStyle::Glyph
+                style: IconStyle::Glyph,
+                opacity: 70
             }
         );
         let mut v = Icons::default();
@@ -635,7 +745,33 @@ mod tests {
         assert!(i.set(I_SIZE, b"big").is_err());
         assert!(i.set(I_ENABLED, b"maybe").is_err());
         assert!(i.set(I_STYLE, b"png").is_err());
+        assert!(i.set(I_OPACITY, b"101").is_err());
         assert!(i.set(9, b"x").is_err());
         assert_eq!(i, Icons::default());
+    }
+
+    #[test]
+    fn full_block() {
+        let mut f = Full::default();
+        assert_eq!(f.zoom, 0);
+        assert_eq!(Full::find_key(b"ZOOM"), Some(F_ZOOM));
+        assert_eq!(Full::find_key(b"size"), None);
+        f.set(F_ZOOM, b"250").unwrap();
+        assert_eq!(f.format(F_ZOOM), "250");
+        assert!(f.set(F_ZOOM, b"10001").is_err());
+        assert!(f.set(F_ZOOM, b"x").is_err());
+        assert!(f.set(4, b"1").is_err());
+        assert_eq!(f.zoom, 250);
+        assert_eq!(f.close_key, 1, "Escape by default");
+        assert_eq!(Full::find_key(b"closekey"), Some(F_CLOSE_KEY));
+        f.set(F_CLOSE_KEY, b"0").unwrap();
+        assert_eq!(f.format(F_CLOSE_KEY), "0");
+        assert!(f.set(F_CLOSE_KEY, b"256").is_err());
+        assert_eq!(f.format(F_CANCEL_BUTTON), "none");
+        f.set(F_CANCEL_BUTTON, b"9").unwrap();
+        assert_eq!(f.format(F_CANCEL_BUTTON), "9");
+        assert!(f.set(F_CANCEL_BUTTON, b"64").is_err());
+        f.set(F_CANCEL_BUTTON, b"None").unwrap();
+        assert_eq!(f.cancel_button, crate::offsets::pad::NO_BUTTON);
     }
 }
