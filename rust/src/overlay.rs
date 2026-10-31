@@ -486,8 +486,15 @@ impl Overlay {
     /// The `key` hook (the plugin's OnKey virtual): while the full map is
     /// on, its close key shuts it and is blocked from the game, press and
     /// release both. Everything else passes through.
+    ///
+    /// `flags` and `blocked` are `unsigned char` arguments: Hook.dll stores
+    /// each as one byte in a stack slot and pushes the whole dword, so the
+    /// upper 24 bits are whatever the slot held before. Only the low byte
+    /// means anything.
     pub fn key(&mut self, host: &mut impl Host, key: u32, flags: u32, blocked: u32) -> bool {
         use crate::offsets::windower::KEY_PRESSED;
+        let flags = flags & 0xff;
+        let blocked = blocked & 0xff;
         let pressed = flags & KEY_PRESSED != 0;
         if self.key_watch {
             host.print(&format!(
@@ -1617,11 +1624,12 @@ pub mod tests {
         assert!(!o.key(&mut h, 0x1c, KEY_PRESSED, 0));
         assert!(!o.key(&mut h, DIK_ESCAPE, KEY_PRESSED, 1));
         assert!(o.full.on);
-        // the close key: map off, press and release both blocked
-        assert!(o.key(&mut h, DIK_ESCAPE, KEY_PRESSED | 0x03, 0));
+        // the close key: map off, press and release both blocked. The
+        // flags and blocked bytes arrive with uninitialised upper bytes.
+        assert!(o.key(&mut h, DIK_ESCAPE, 0xdead_ee00 | KEY_PRESSED | 0x03, 0x0012_3400));
         assert!(!o.full.on);
         assert_eq!(h.view, stock);
-        assert!(o.key(&mut h, DIK_ESCAPE, 0, 0), "the release of a consumed press");
+        assert!(o.key(&mut h, DIK_ESCAPE, 0xdead_ee00, 0x0012_3400), "the release of a consumed press");
         assert!(!o.key(&mut h, DIK_ESCAPE, 0, 0), "a later release passes");
         // no close key configured
         o.full_cfg.close_key = 0;

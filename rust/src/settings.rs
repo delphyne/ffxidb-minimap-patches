@@ -4,7 +4,7 @@
 //! what the file reader/writer and the commands need from each.
 
 use crate::offsets::DEFAULT_FONT;
-use crate::parse::{fmt_hex8, ieq, parse_bool, parse_color, parse_sint, parse_uint};
+use crate::parse::{fmt_hex8, ieq, parse_bool, parse_color, parse_hex, parse_sint, parse_uint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VAlign {
@@ -494,7 +494,13 @@ impl Block for Full {
                 self.zoom = v;
             }
             F_CLOSE_KEY => {
-                let v = parse_uint(value).ok_or(BadValue)?;
+                // decimal, or the `0x..` form `full keys` prints
+                let v = if value.len() >= 2 && value[0] == b'0' && (value[1] | 0x20) == b'x' {
+                    parse_hex(&value[2..])
+                } else {
+                    parse_uint(value)
+                }
+                .ok_or(BadValue)?;
                 if v > 0xff {
                     return Err(BadValue);
                 }
@@ -788,6 +794,13 @@ mod tests {
         f.set(F_CLOSE_KEY, b"0").unwrap();
         assert_eq!(f.format(F_CLOSE_KEY), "0");
         assert!(f.set(F_CLOSE_KEY, b"256").is_err());
+        f.set(F_CLOSE_KEY, b"0x01").unwrap();
+        assert_eq!(f.close_key, 1, "the form `full keys` prints");
+        f.set(F_CLOSE_KEY, b"0X3b").unwrap();
+        assert_eq!(f.close_key, 0x3b);
+        assert!(f.set(F_CLOSE_KEY, b"0x").is_err());
+        assert!(f.set(F_CLOSE_KEY, b"0x100").is_err());
+        assert!(f.set(F_CLOSE_KEY, b"0xzz").is_err());
         assert_eq!(f.format(F_CANCEL_BUTTON), "none");
         f.set(F_CANCEL_BUTTON, b"9").unwrap();
         assert_eq!(f.format(F_CANCEL_BUTTON), "9");

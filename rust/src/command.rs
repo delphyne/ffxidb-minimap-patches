@@ -39,7 +39,7 @@ pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
 pub const MSG_FULL_ON: &str =
     "FFXIDB: full-screen map on (drag to pan, wheel to zoom; 'full' again to close).";
 pub const MSG_FULL_OFF: &str = "FFXIDB: full-screen map off.";
-pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full opacity <percent|minimap>' (saved), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
+pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, decimal or 0x.., 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full opacity <percent|minimap>' (saved), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
 pub const MSG_KEYS_ON: &str = "FFXIDB: printing key events (code, down/up, flags); 'full keys' again to stop.";
 pub const MSG_KEYS_OFF: &str = "FFXIDB: key events no longer printed.";
 pub const MSG_PAD_ON: &str = "FFXIDB: printing gamepad buttons as you press them; note the number of your cancel button, then 'full cancelbutton <number>'. 'full pad' again to stop.";

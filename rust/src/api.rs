@@ -74,8 +74,10 @@ pub struct ApiTable {
     /// is the plugin object (not the minimap state), `key` the DirectInput
     /// key code, `flags` the modifier/pressed byte
     /// ([`crate::offsets::windower::KEY_PRESSED`]), `blocked` non-zero when
-    /// an earlier plugin already took the key. Returns 1 to block the key
-    /// from the game (the full-screen map's close key), 0 to pass it on.
+    /// an earlier plugin already took the key. Both are byte arguments whose
+    /// upper 24 bits are uninitialised stack; only the low byte counts.
+    /// Returns 1 to block the key from the game (the full-screen map's
+    /// close key), 0 to pass it on.
     pub key: extern "system" fn(plugin: u32, key: u32, flags: u32, blocked: u32) -> u32,
 }
 

@@ -358,7 +358,11 @@ key code (`10083a20`), builds a flags byte (bits 0..4 the modifier keys,
 bit 5 the chat input being active, bit 6 pressed / 0 released) and calls
 every plugin's `IPlugin::Key` COM slot (`+0x38`, the thunk `100785f0`),
 which forwards to the thiscall virtual `OnKey` at `+0x78` as `(key, flags,
-blocked)` and ORs the returned `al` into the blocked byte; a set byte
+blocked)` and ORs the returned `al` into the blocked byte. `flags` and
+`blocked` are `unsigned char`s: the hook writes each as a byte into a stack
+slot (`[ebp-0x1c]`, `[ebp-0x10]`) and pushes the whole dword, so their upper
+24 bits are stack leftovers and the Rust side masks them (before the mask,
+the garbage read as "already blocked" and Escape never closed the map); a set byte
 makes the hook return 1 without the original window procedure. The stock
 FfxiDB never overrides `OnKey`, so the patcher's `ptr` hook rewrites the
 vtable slot (which already carries a base relocation) to `cave_key` →
