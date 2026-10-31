@@ -51,6 +51,11 @@ enabled):
   / `zoom-` and `full center` do the same from the keyboard (bind them
   with Windower's `bind`). It opens showing the whole map; `full zoom
   <percent of fit>` sets the opening zoom and persists as a `<Full>` block.
+  `full opacity <percent>` gives the full map an opacity of its own (the
+  map and frame quads' alpha, what the stock `opacity` sets for the
+  minimap); `full opacity minimap` (the default) leaves it at whatever the
+  minimap's is. Saved as `<Opacity>` in the `<Full>` block, a plain
+  percentage or the word `minimap`.
   The coordinate overlay, when enabled, follows the pointer on it. Two new
   hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
   RenderImpl's view-centre store (the pan). Escape closes it (`full

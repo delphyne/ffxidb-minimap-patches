@@ -505,6 +505,7 @@ impl Host for RealHost<'_> {
             diameter: rdf(self.this + fld::DIAMETER),
             map_h: rdf(self.this + fld::MAP_H),
             frame: (rdf(self.this + fld::FRAME_W), rdf(self.this + fld::FRAME_H)),
+            opacity: rd8(self.this + fld::OPACITY),
         }
     }
     fn set_view(&mut self, v: &View) {
@@ -518,6 +519,7 @@ impl Host for RealHost<'_> {
         wrf(self.this + fld::MAP_H, v.map_h);
         wrf(self.this + fld::FRAME_W, v.frame.0);
         wrf(self.this + fld::FRAME_H, v.frame.1);
+        wr8(self.this + fld::OPACITY, v.opacity);
     }
     fn shift_center_uv(&mut self, du: f32, dv: f32) {
         wrf(

@@ -79,6 +79,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
+| `+0x30` | **opacity byte** (alpha 0..255): `FfxiDB::SetOpacity` (`1006bd00`) clamps the percentage to 0..100 and stores `floor(percent * 2.55)` (`roundsd` imm 9 then `_ftol2`; 100 gives 254 since 2.55 is inexact); `ApplySettings` stores the same from the `Opacity` key. RenderImpl reads it once per frame (`10070d8d`) and uses `alpha << 24 \| 0xffffff` as the map and frame quads' diffuse. The full-screen map saves and overrides it like the view floats (`full.rs` `View::opacity`) |
 | `+0x94` | map-name text element |
 | `+0xa8`/`+0xac` | **player map coordinates in texture units** (map px × `+0x14`; RenderImpl stores them each frame and centres the map on them) |
 | `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006f1f0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |

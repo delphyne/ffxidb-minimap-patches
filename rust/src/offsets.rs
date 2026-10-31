@@ -23,6 +23,7 @@ pub mod this {
     pub const CENTER_Y: u32 = 0x020;
     pub const DIAMETER: u32 = 0x024; // f32, map quad width in units; clip radius = DIAMETER * PPU / 2; also the UV window on both axes
     pub const MAP_H: u32 = 0x028; // f32, map quad height in units (RenderImpl `param_1[10]`; the quad is DIAMETER x MAP_H units)
+    pub const OPACITY: u32 = 0x030; // u8, alpha 0..255: SetOpacity (`1006bd00`) stores percent * 2.55; RenderImpl's map/frame diffuse is alpha<<24 | 0xffffff
     pub const FRAME_W: u32 = 0x0a0; // f32, frame width in units
     pub const FRAME_H: u32 = 0x0a4;
     pub const PLAYER_U: u32 = 0x0a8; // f32, player map px * MAP_U_PER_PX (set by RenderImpl)

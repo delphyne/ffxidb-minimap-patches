@@ -442,21 +442,25 @@ impl Block for Icons {
 // ---------------------------------------------------------------------------
 // <Full>: the full-screen map
 
-pub const FULL_KEYS: [&str; 3] = ["Zoom", "CloseKey", "CancelButton"];
+pub const FULL_KEYS: [&str; 4] = ["Zoom", "CloseKey", "CancelButton", "Opacity"];
 pub const F_ZOOM: usize = 0;
 pub const F_CLOSE_KEY: usize = 1;
 pub const F_CANCEL_BUTTON: usize = 2;
+pub const F_OPACITY: usize = 3;
 
 /// The zoom the full-screen map opens with, screen px per map px, as a
 /// percentage of the fit (0 = fit the whole map), and the key that closes
 /// it (a DirectInput key code; 0 = none, default Escape), and the gamepad
 /// button that closes it (a logical button bit index 0..63 in the game's
-/// pad state, `NO_BUTTON` = none; `full pad` shows the indexes).
+/// pad state, `NO_BUTTON` = none; `full pad` shows the indexes), and the
+/// opacity of the full map as a percentage (`None` = `minimap`: whatever
+/// the minimap's own `Opacity` is at the time, the default).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub zoom: u32,
     pub close_key: u32,
     pub cancel_button: u32,
+    pub opacity: Option<u32>,
 }
 
 impl Default for Full {
@@ -465,6 +469,7 @@ impl Default for Full {
             zoom: 0,
             close_key: crate::offsets::windower::DIK_ESCAPE,
             cancel_button: crate::offsets::pad::NO_BUTTON,
+            opacity: None,
         }
     }
 }
@@ -507,6 +512,18 @@ impl Block for Full {
                     v
                 };
             }
+            F_OPACITY => {
+                let lower = value.to_ascii_lowercase();
+                self.opacity = if lower == b"minimap" {
+                    None
+                } else {
+                    let v = parse_uint(value).ok_or(BadValue)?;
+                    if v > 100 {
+                        return Err(BadValue);
+                    }
+                    Some(v)
+                };
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -523,6 +540,10 @@ impl Block for Full {
                     self.cancel_button.to_string()
                 }
             }
+            F_OPACITY => match self.opacity {
+                None => "minimap".to_string(),
+                Some(v) => v.to_string(),
+            },
             _ => String::new(),
         }
     }
@@ -760,7 +781,7 @@ mod tests {
         assert_eq!(f.format(F_ZOOM), "250");
         assert!(f.set(F_ZOOM, b"10001").is_err());
         assert!(f.set(F_ZOOM, b"x").is_err());
-        assert!(f.set(4, b"1").is_err());
+        assert!(f.set(5, b"1").is_err());
         assert_eq!(f.zoom, 250);
         assert_eq!(f.close_key, 1, "Escape by default");
         assert_eq!(Full::find_key(b"closekey"), Some(F_CLOSE_KEY));
@@ -773,5 +794,23 @@ mod tests {
         assert!(f.set(F_CANCEL_BUTTON, b"64").is_err());
         f.set(F_CANCEL_BUTTON, b"None").unwrap();
         assert_eq!(f.cancel_button, crate::offsets::pad::NO_BUTTON);
+        assert_eq!(f.opacity, None, "follows the minimap by default");
+        assert_eq!(f.format(F_OPACITY), "minimap");
+        assert_eq!(Full::find_key(b"opacity"), Some(F_OPACITY));
+        f.set(F_OPACITY, b"60").unwrap();
+        assert_eq!(f.opacity, Some(60));
+        assert_eq!(f.format(F_OPACITY), "60");
+        assert!(f.set(F_OPACITY, b"101").is_err());
+        assert!(f.set(F_OPACITY, b"-1").is_err());
+        assert_eq!(f.opacity, Some(60), "a bad value leaves it alone");
+        f.set(F_OPACITY, b"Minimap").unwrap();
+        assert_eq!(f.opacity, None);
+        // the block round-trips through its own text
+        let mut g = Full::default();
+        f.set(F_OPACITY, b"0").unwrap();
+        for i in 0..FULL_KEYS.len() {
+            g.set(i, f.format(i).as_bytes()).unwrap();
+        }
+        assert_eq!(g, f);
     }
 }

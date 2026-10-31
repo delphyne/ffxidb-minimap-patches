@@ -15,7 +15,7 @@
 /// The stock view fields the full map overwrites every frame while it is
 /// on (and restores on exit): the frame quad's top-left and size in units,
 /// the map quad's diameter in units, the pixels per unit, the texture
-/// units per screen pixel (the zoom) and the centre.
+/// units per screen pixel (the zoom), the centre and the opacity byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct View {
     pub left: f32,
@@ -27,6 +27,9 @@ pub struct View {
     pub diameter: f32,
     pub map_h: f32,
     pub frame: (f32, f32),
+    /// The stock opacity byte (`+0x30`, alpha 0..255): the map and frame
+    /// quads' diffuse alpha, what `//ffxidb opacity` sets.
+    pub opacity: u8,
 }
 
 /// Screen px per map px.
@@ -37,6 +40,13 @@ pub const WHEEL_STEP: f32 = 1.15;
 pub const CMD_STEP: f32 = 1.25;
 /// The map image's size in map px (the stock `+0x14` is 1/512).
 pub const MAP_PX: f32 = 512.0;
+
+/// The opacity byte for a percentage, as the stock setter computes it:
+/// `floor(percent * 2.55)` in doubles, so 100 gives 254 (2.55 is not
+/// exact), the same byte `//ffxidb opacity 100` stores.
+pub fn opacity_byte(percent: u32) -> u8 {
+    (percent.min(100) as f64 * 2.55) as u8
+}
 
 /// Mouse event kinds as MouseImpl receives them.
 pub const MOUSE_MOVE: u32 = 0;
@@ -52,8 +62,9 @@ pub fn fit_zoom(screen: (f32, f32)) -> f32 {
 
 /// The view for a screen at the stock pixels per unit: the map quad covers
 /// the screen's larger side (its diameter in units grown to match), the
-/// frame quad the same size and centred with it, the zoom as given.
-pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32) -> Option<View> {
+/// frame quad the same size and centred with it, the zoom and opacity as
+/// given.
+pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8) -> Option<View> {
     if !(screen.0 > 0.0 && screen.1 > 0.0 && ppu > 0.0 && zoom > 0.0) {
         return None;
     }
@@ -69,6 +80,7 @@ pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32) -> Option<View> {
         diameter: units,
         map_h: units,
         frame: (units, units),
+        opacity,
     })
 }
 
@@ -209,7 +221,7 @@ mod tests {
 
     #[test]
     fn geometry_covers_the_screen_at_the_stock_scale() {
-        let v = geometry((3840.0, 2160.0), 2.5, 4.0).unwrap();
+        let v = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc).unwrap();
         assert_eq!(v.ppu, 2.5, "the stock pixels per unit stay");
         assert!(
             close(v.diameter * v.ppu, 3840.0),
@@ -220,14 +232,24 @@ mod tests {
         assert_eq!(v.center, (1920.0, 1080.0));
         assert!(close(v.left, 0.0) && close(v.top, 1080.0 - 1920.0));
         assert!(close(v.u_per_screen_px, 1.0 / 2048.0));
-        assert_eq!(geometry((0.0, 100.0), 2.5, 4.0), None);
-        assert_eq!(geometry((100.0, 100.0), 0.0, 4.0), None);
+        assert_eq!(v.opacity, 0xcc);
+        assert_eq!(geometry((0.0, 100.0), 2.5, 4.0, 0xff), None);
+        assert_eq!(geometry((100.0, 100.0), 0.0, 4.0, 0xff), None);
+    }
+
+    #[test]
+    fn opacity_byte_matches_the_stock_setter() {
+        assert_eq!(opacity_byte(100), 254, "floor(254.999..), as the stock does");
+        assert_eq!(opacity_byte(50), 127);
+        assert_eq!(opacity_byte(1), 2);
+        assert_eq!(opacity_byte(0), 0);
+        assert_eq!(opacity_byte(1000), 254, "clamped like the stock command");
     }
 
     fn full() -> Full {
         let mut f = Full::default();
         f.enter(View::default(), false, Some((1000.0, 500.0)), 0.0, None);
-        f.view = geometry((1000.0, 500.0), 1.0, f.zoom);
+        f.view = geometry((1000.0, 500.0), 1.0, f.zoom, 0xff);
         f
     }
 
@@ -242,6 +264,7 @@ mod tests {
             diameter: 220.0,
             map_h: 220.0,
             frame: (248.0, 248.0),
+            opacity: 0xcc,
         };
         let mut f = Full::default();
         f.enter(

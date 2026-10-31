@@ -379,7 +379,12 @@ impl Overlay {
             return;
         };
         let ppu = self.full.saved.map_or(host.read_view().ppu, |(v, _)| v.ppu);
-        if let Some(v) = full::geometry(screen, ppu, self.full.zoom) {
+        // the setting's opacity, or (`minimap`) the live byte, left as is
+        let opacity = match self.full_cfg.opacity {
+            Some(pct) => full::opacity_byte(pct),
+            None => host.read_view().opacity,
+        };
+        if let Some(v) = full::geometry(screen, ppu, self.full.zoom, opacity) {
             host.set_view(&v);
             host.set_square_flag(true);
             self.full.view = Some(v);
@@ -416,9 +421,15 @@ impl Overlay {
         self.pad_prev = host.pad_held().unwrap_or(0);
     }
 
-    /// `//ffxidb full off` (and unload): put the stock view back.
+    /// `//ffxidb full off` (and unload): put the stock view back. The
+    /// opacity goes back to what was saved at entry only when the full map
+    /// had its own; following the minimap, the byte was never ours to
+    /// restore (a `//ffxidb opacity` given meanwhile must stick).
     pub fn full_exit(&mut self, host: &mut impl Host) {
-        if let Some((v, square)) = self.full.exit() {
+        if let Some((mut v, square)) = self.full.exit() {
+            if self.full_cfg.opacity.is_none() {
+                v.opacity = host.read_view().opacity;
+            }
             host.set_view(&v);
             host.set_square_flag(square);
         }
@@ -1474,6 +1485,7 @@ pub mod tests {
             diameter: 220.0,
             map_h: 220.0,
             frame: (248.0, 248.0),
+            opacity: 0xcc,
         };
         h.minimap = Some(crate::marker::Minimap {
             center: (500.0, 250.0),
@@ -1529,6 +1541,33 @@ pub mod tests {
         o.full_enter(&mut h);
         assert!(o.full.on && o.full.view.is_none());
         assert_eq!(h.view, stock);
+    }
+
+    #[test]
+    fn full_opacity_follows_the_minimap_or_the_setting() {
+        let (mut o, mut h) = with_full();
+        // default: the minimap's byte, untouched and tracked live
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 0xcc);
+        h.view.opacity = 0x80; // `//ffxidb opacity 50` while the map is open
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 0x80, "left as the minimap has it");
+        o.full_exit(&mut h);
+        assert_eq!(h.view.opacity, 0x80, "the meanwhile change sticks");
+        // a percentage of its own: applied every frame, the stock byte back on exit
+        o.full_cfg.opacity = Some(60);
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 153);
+        h.view.opacity = 0x80;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 153, "re-applied each frame");
+        // changing the setting while on takes effect on the next frame
+        o.full_cfg.opacity = Some(100);
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 254);
+        o.full_exit(&mut h);
+        assert_eq!(h.view.opacity, 0x80, "what was there at entry");
+        assert_eq!(h.view.diameter, 220.0, "the rest of the view too");
     }
 
     #[test]

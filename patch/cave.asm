@@ -548,7 +548,7 @@ co_help:
     db "    \cs(255,255,255)co|coords mapcal [<L-N>|reset]\cr - Calibrates the full-screen map for pointer coordinates (two samples).", 10
     db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size.", 10
     db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph), opacity.", 10
-    db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|closekey <code>|zoom+|zoom-|center|player]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape closes it."
+    db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|opacity <percent|minimap>|closekey <code>|cancelbutton <index>|zoom+|zoom-|center|player|keys|pad]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape or the cancel button closes it (keys/pad print the codes to bind)."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0
