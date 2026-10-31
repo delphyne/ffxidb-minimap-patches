@@ -85,6 +85,9 @@ pub trait Host {
     fn ui_scale(&self) -> f32;
     /// Last pointer position, screen px.
     fn mouse(&self) -> (f32, f32);
+    /// A millisecond clock for timing across frames (wraps; compare with
+    /// `wrapping_sub`).
+    fn now_ms(&self) -> u32;
     fn map_loaded(&self) -> bool;
     /// The player's map-space position (map pixels), when there is a player
     /// entity.
@@ -159,6 +162,9 @@ pub trait Host {
     /// engine's own pass from drawing it.
     fn el_draw(&mut self);
     fn el_apply_style(&mut self, style: &Style);
+    /// Just the text and background colours (ARGB), for fading; the rest
+    /// of the style stays.
+    fn el_set_colors(&mut self, text: u32, bg: u32);
 
     // --- the game's full-screen map window --------------------------------
     fn map_window_open(&mut self) -> bool;

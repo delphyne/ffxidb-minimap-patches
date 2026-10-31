@@ -566,6 +566,9 @@ impl Host for RealHost<'_> {
     fn mouse(&self) -> (f32, f32) {
         (rdf(self.this + fld::MOUSE_X), rdf(self.this + fld::MOUSE_Y))
     }
+    fn now_ms(&self) -> u32 {
+        unsafe { crate::winapi::GetTickCount() }
+    }
     fn map_loaded(&self) -> bool {
         rd8(self.this + fld::MAP_LOADED) != 0
     }
@@ -907,6 +910,20 @@ impl Host for RealHost<'_> {
             at!(Std5, vslot(el, text::SET_BG_COLOR))(el, ba, br, bg, bb);
             at!(StdF1, vslot(el, text::SET_BG_BORDER))(el, style.bg_border);
             at!(Std2, vslot(el, text::SET_BG_VISIBLE))(el, 1);
+        }
+    }
+
+    fn el_set_colors(&mut self, text_color: u32, bg_color: u32) {
+        let el = self.el();
+        if el == 0 {
+            return;
+        }
+        let argb = |c: u32| (c >> 24 & 0xff, c >> 16 & 0xff, c >> 8 & 0xff, c & 0xff);
+        let (fa, fr, fg, fb) = argb(text_color);
+        let (ba, br, bg, bb) = argb(bg_color);
+        unsafe {
+            at!(Std5, vslot(el, text::SET_COLOR))(el, fa, fr, fg, fb);
+            at!(Std5, vslot(el, text::SET_BG_COLOR))(el, ba, br, bg, bb);
         }
     }
 

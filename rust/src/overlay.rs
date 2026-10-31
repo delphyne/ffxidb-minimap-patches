@@ -12,7 +12,7 @@ use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
     BG_BORDER_PX, FRAME_LINE_HALF, ICON_OUTLINE_UNITS, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO,
-    POINTER_GAP_PX, ROUND_INSETS,
+    POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
 };
 use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
@@ -45,6 +45,51 @@ pub struct Last {
     pub text_h: f32,
     pub box_w: f32,
     pub box_h: f32,
+}
+
+/// Pointer mode's idle fade: the overlay is hidden when the mode is entered
+/// until the mouse moves, shows at full strength while it keeps moving, and
+/// fades out once it has rested for [`POINTER_IDLE_MS`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerIdle {
+    /// Pointer mode was on last frame (the fields below are live).
+    pub armed: bool,
+    /// The pointer position last frame, to detect a move.
+    pub pos: (f32, f32),
+    /// When it last moved (None: not since the mode was entered).
+    pub moved_at: Option<u32>,
+    /// The alpha factor the element's colours currently carry (255 = the
+    /// configured colours as they are).
+    pub alpha: u8,
+}
+
+impl Default for PointerIdle {
+    fn default() -> Self {
+        PointerIdle {
+            armed: false,
+            pos: (0.0, 0.0),
+            moved_at: None,
+            alpha: 255,
+        }
+    }
+}
+
+/// The alpha factor for a pointer that last moved `idle` ms ago: full for
+/// the first [`POINTER_IDLE_MS`], then down to 0 over [`POINTER_FADE_MS`].
+pub fn idle_alpha(idle: u32) -> u8 {
+    if idle <= POINTER_IDLE_MS {
+        255
+    } else if idle >= POINTER_IDLE_MS + POINTER_FADE_MS {
+        0
+    } else {
+        (255 - (idle - POINTER_IDLE_MS) * 255 / POINTER_FADE_MS) as u8
+    }
+}
+
+/// An ARGB colour with its alpha scaled by `alpha / 255`.
+pub fn scale_alpha(c: u32, alpha: u8) -> u32 {
+    let a = (c >> 24) * alpha as u32 / 255;
+    (a << 24) | (c & 0x00ff_ffff)
 }
 
 /// The tracking marker's values from the last frame, for `track debug`.
@@ -104,6 +149,8 @@ pub struct Overlay {
     pub map_open: bool,
     /// This frame: the overlay follows the pointer (map open + FollowOnMap).
     pub pointer_mode: bool,
+    /// Pointer mode's hide-until-moved and idle fade.
+    pub idle: PointerIdle,
     /// `coords mem <frames>`: frames until a delayed memory dump; 0 = off.
     pub mem_delay: u32,
     /// `coords watch`: diff the game's mapframe object every frame it exists.
@@ -129,6 +176,7 @@ impl Default for Overlay {
             hook_on: true,
             map_open: false,
             pointer_mode: false,
+            idle: PointerIdle::default(),
             mem_delay: 0,
             watch: false,
             last: Last::default(),
@@ -154,6 +202,39 @@ impl Overlay {
         let square = host.settings_get_bool("Square");
         host.set_square_flag(square);
         host.el_apply_style(&self.style());
+        self.idle.alpha = 255; // the style carries the colours unscaled
+    }
+
+    /// Pointer mode's alpha this frame: note a pointer move, and fade with
+    /// the time since the last one. Hidden (0) until the first move after
+    /// the mode was entered.
+    fn pointer_alpha(&mut self, host: &impl Host) -> u8 {
+        let now = host.now_ms();
+        let mouse = host.mouse();
+        if !self.idle.armed {
+            self.idle.armed = true;
+            self.idle.pos = mouse;
+            self.idle.moved_at = None;
+        } else if mouse != self.idle.pos {
+            self.idle.pos = mouse;
+            self.idle.moved_at = Some(now);
+        }
+        match self.idle.moved_at {
+            None => 0,
+            Some(t) => idle_alpha(now.wrapping_sub(t)),
+        }
+    }
+
+    /// Put the configured colours on the element at an alpha factor, only
+    /// when it changes (a colour change makes Hook.dll re-rasterize).
+    fn set_alpha(&mut self, host: &mut impl Host, alpha: u8) {
+        if alpha != self.idle.alpha {
+            self.idle.alpha = alpha;
+            host.el_set_colors(
+                scale_alpha(self.coords.text_color, alpha),
+                scale_alpha(self.coords.bg_color, alpha),
+            );
+        }
     }
 
     /// Tail of `RenderImpl`, every frame the minimap is drawn: the tracking
@@ -542,6 +623,20 @@ impl Overlay {
         // computes it (zero when there is no player entity yet)
         self.last.map_pos = host.player_map_pos().unwrap_or((0.0, 0.0));
 
+        // following the pointer: hidden until it moves, faded out once it
+        // has rested; on the frame, always at full strength
+        let alpha = if self.pointer_mode {
+            self.pointer_alpha(host)
+        } else {
+            self.idle.armed = false;
+            255
+        };
+        if alpha == 0 {
+            host.el_set_visible(false);
+            return;
+        }
+        self.set_alpha(host, alpha);
+
         let text = if self.full.on {
             // the full-screen map: the pointer through the minimap's own
             // view (the centre already carries the pan)
@@ -647,6 +742,7 @@ pub mod tests {
         pub mouse_set: Vec<(f32, f32)>,
         pub ui_scale: f32,
         pub mouse: (f32, f32),
+        pub now_ms: u32,
         pub map_loaded: bool,
         pub player_pos: Option<(f32, f32)>,
         pub bools: std::collections::HashMap<String, bool>,
@@ -662,6 +758,8 @@ pub mod tests {
         pub can_draw: bool,
         pub draws: u32,
         pub styles: Vec<Style>,
+        /// (text, background) colours set apart from the style
+        pub colors: Vec<(u32, u32)>,
         pub map_window_open: bool,
         pub map_window_queries: u32,
         pub map_view: Option<crate::menu::MapView>,
@@ -744,6 +842,9 @@ pub mod tests {
         fn mouse(&self) -> (f32, f32) {
             self.mouse
         }
+        fn now_ms(&self) -> u32 {
+            self.now_ms
+        }
         fn map_loaded(&self) -> bool {
             self.map_loaded
         }
@@ -824,6 +925,9 @@ pub mod tests {
         fn el_draw(&mut self) {
             self.draws += 1;
         }
+        fn el_set_colors(&mut self, text: u32, bg: u32) {
+            self.colors.push((text, bg));
+        }
         fn el_apply_style(&mut self, style: &Style) {
             self.styles.push(style.clone());
         }
@@ -843,6 +947,15 @@ pub mod tests {
         let mut o = Overlay::default();
         o.coords.enabled = true;
         o
+    }
+
+    /// Pointer mode hides the overlay until the mouse moves: run one frame
+    /// with the pointer somewhere else so the next frame counts as a move.
+    pub fn wake(o: &mut Overlay, h: &mut MockHost) {
+        let m = h.mouse;
+        h.mouse = (m.0 + 1.0, m.1 + 1.0);
+        o.overlay(h);
+        h.mouse = m;
     }
 
     #[test]
@@ -969,6 +1082,7 @@ pub mod tests {
         o.coords.hide_on_map = false; // keep the minimap, just follow
         assert!(!o.map_gate(&mut h), "HideOnMap off: minimap is drawn");
         assert!(o.map_open);
+        wake(&mut o, &mut h);
         o.render(&mut h);
         assert!(o.pointer_mode);
         assert_eq!(h.text.as_deref(), Some(UNCALIBRATED_TEXT));
@@ -1018,6 +1132,7 @@ pub mod tests {
         // two cells right of the left edge, in the first visible row
         h.mouse = (480.0, 0.0);
         o.map_gate(&mut h);
+        wake(&mut o, &mut h);
         o.render(&mut h);
         assert_eq!(h.text.as_deref(), Some("(64, 98) B-3"));
         // pointer right of the image: nothing is shown
@@ -1038,6 +1153,10 @@ pub mod tests {
         h.map_window_open = true;
         assert!(o.map_gate(&mut h), "HideOnMap: skip the minimap draw");
         assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "hidden until the pointer moves");
+        assert_eq!(h.draws, 0);
+        h.mouse = (700.0, 400.0);
+        assert!(o.map_gate(&mut h));
         assert_eq!(
             h.text.as_deref(),
             Some(UNCALIBRATED_TEXT),
@@ -1251,6 +1370,8 @@ pub mod tests {
         let (mut o, mut h) = with_marker();
         o.coords.enabled = true;
         h.map_window_open = true;
+        assert!(o.map_gate(&mut h)); // hidden: the pointer has not moved yet
+        h.mouse = (700.0, 400.0);
         assert!(o.map_gate(&mut h));
         assert!(h.triangles.is_empty());
         assert_eq!(h.draws, 1);
@@ -1695,10 +1816,126 @@ pub mod tests {
         let (mut o, mut h) = with_full();
         o.coords.enabled = true;
         o.full_enter(&mut h);
-        h.mouse = (520.0, 240.0); // 20 px right, 10 up of the centre at 2 px/map px
         o.overlay(&mut h);
         assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "hidden until the pointer moves");
+        h.mouse = (520.0, 240.0); // 20 px right, 10 up of the centre at 2 px/map px
+        o.overlay(&mut h);
         assert_eq!(h.text.as_deref(), Some(&*format_coords(310, 175)));
         assert_eq!(h.visible, Some(true));
+    }
+
+    #[test]
+    fn idle_alpha_is_full_then_fades_to_nothing() {
+        assert_eq!(idle_alpha(0), 255);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS), 255);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS + POINTER_FADE_MS / 2), 128);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS + POINTER_FADE_MS), 0);
+        assert_eq!(idle_alpha(u32::MAX), 0);
+        assert_eq!(scale_alpha(0xa020_2020, 255), 0xa020_2020);
+        assert_eq!(scale_alpha(0xa020_2020, 128), 0x5020_2020);
+        assert_eq!(scale_alpha(0xffff_ffff, 0), 0x00ff_ffff);
+    }
+
+    #[test]
+    fn pointer_overlay_hides_until_the_mouse_moves_and_fades_when_idle() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.mouse = (700.0, 400.0);
+        h.now_ms = 1000;
+        o.coords.hide_on_map = false;
+        o.map_gate(&mut h);
+        // opened: nothing until the pointer moves, however long it rests
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.draws, 0);
+        h.now_ms += 60_000;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert!(h.colors.is_empty(), "no colour change while hidden at full");
+        // a move: shown at the configured colours (already on the element)
+        h.mouse = (710.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(h.text.as_deref(), Some(UNCALIBRATED_TEXT));
+        assert_eq!(h.draws, 1);
+        assert!(h.colors.is_empty());
+        // resting for the idle time: still full
+        h.now_ms += POINTER_IDLE_MS;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert!(h.colors.is_empty());
+        // half way through the fade: both colours at half alpha
+        h.now_ms += POINTER_FADE_MS / 2;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(
+                scale_alpha(o.coords.text_color, 128),
+                scale_alpha(o.coords.bg_color, 128)
+            ))
+        );
+        let n = h.colors.len();
+        o.render(&mut h);
+        assert_eq!(h.colors.len(), n, "the same alpha is not re-applied");
+        // faded out: hidden, nothing drawn
+        h.now_ms += POINTER_FADE_MS / 2;
+        let draws = h.draws;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.draws, draws);
+        // a move brings it straight back at full strength
+        h.mouse = (720.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(o.coords.text_color, o.coords.bg_color)),
+            "the configured colours restored"
+        );
+        // back on the frame: full strength, and the next opening starts
+        // hidden again even with the pointer where it was
+        h.now_ms += POINTER_IDLE_MS + POINTER_FADE_MS;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        h.map_window_open = false;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(!o.pointer_mode);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(o.coords.text_color, o.coords.bg_color))
+        );
+        assert_eq!(h.text.as_deref(), Some("(300, 180) I-6"));
+        h.map_window_open = true;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "re-armed on re-entry");
+    }
+
+    #[test]
+    fn apply_settings_puts_the_colours_back_unscaled() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        o.coords.hide_on_map = false;
+        o.map_gate(&mut h);
+        wake(&mut o, &mut h);
+        o.render(&mut h);
+        h.now_ms += POINTER_IDLE_MS + POINTER_FADE_MS / 2;
+        o.render(&mut h);
+        assert_eq!(o.idle.alpha, 128);
+        // ApplySettings pushes the style, colours unscaled: the fade is
+        // re-applied on the next frame rather than assumed still there
+        o.apply_settings(&mut h);
+        assert_eq!(o.idle.alpha, 255);
+        let n = h.colors.len();
+        o.render(&mut h);
+        assert_eq!(h.colors.len(), n + 1);
+        assert_eq!(o.idle.alpha, 128);
     }
 }

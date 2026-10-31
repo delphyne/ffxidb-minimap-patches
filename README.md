@@ -26,6 +26,8 @@ enabled):
   `//ffxidb coords mapcal <L-N>` with the pointer on the top-left corner of
   grid cell L-N, twice for two cells far apart (or `mapcal` with the
   pointer on your own marker). `//ffxidb coords followonmap off` disables it.
+  On either map the label stays hidden until the mouse moves, and fades out
+  after five seconds without a move so it does not sit over the map.
   **Work in progress:** the calibration assumes a fixed view, but the
   game's map opens already zoomed and panned and can be re-panned and
   zoomed, so the numbers are only right in the view that was calibrated;

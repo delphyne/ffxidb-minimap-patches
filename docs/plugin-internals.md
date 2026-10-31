@@ -400,6 +400,15 @@ map on it. Presses are the held mask's rising edges frame to frame
 already down does not count. The game has acted on the press by then, so
 it is not blocked (with no menu open, cancel drops the target).
 
+**Pointer-mode idle fade.** On either map the overlay is hidden from the
+frame pointer mode is entered until the stored pointer position (`+0xbc`)
+changes, then fades out after `POINTER_IDLE_MS` without a change over
+`POINTER_FADE_MS`, by re-setting the element's text and background colours
+with their alpha scaled (`el_set_colors`; the setters mark the re-rasterize
+flag, so the colour is only pushed when the alpha byte changes). Time comes
+from `GetTickCount`. `ApplySettings` pushes the unscaled colours again, so
+the overlay forgets its applied alpha there and re-applies it next frame.
+
 ## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
 
 The element object behind the vtable above lives in Hook.dll (vtable at RVA

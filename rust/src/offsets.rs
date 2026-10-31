@@ -417,6 +417,10 @@ pub const ICON_LOCKED_ALPHA_PCT: u32 = 60;
 pub const OVERLAY_ELEMENT: &str = "__FFXIDB_COORDS__";
 pub const BG_BORDER_PX: f32 = 4.0;
 pub const POINTER_GAP_PX: f32 = 20.0;
+/// Pointer mode: the overlay stays hidden until the mouse moves, and after
+/// this long without a move it fades out over `POINTER_FADE_MS`.
+pub const POINTER_IDLE_MS: u32 = 5000;
+pub const POINTER_FADE_MS: u32 = 500;
 pub const FONT_WEIGHT_NORMAL: u32 = 400;
 pub const DEFAULT_FONT: &str = "Consolas";
 pub const FALLBACK_FONT: &str = "Arial";

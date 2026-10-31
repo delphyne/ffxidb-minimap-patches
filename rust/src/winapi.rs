@@ -39,6 +39,7 @@ extern "system" {
     ) -> u32;
     pub fn WriteFile(h: u32, buf: *const u8, len: u32, written: *mut u32, overlapped: u32) -> i32;
     pub fn CloseHandle(h: u32) -> i32;
+    pub fn GetTickCount() -> u32;
 }
 
 /// Load address of a module already in the process, or 0.
