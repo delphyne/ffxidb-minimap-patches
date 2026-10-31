@@ -105,6 +105,10 @@ class HelpText(unittest.TestCase):
 class HookTable(unittest.TestCase):
     def test_every_hook_fits_a_five_byte_branch(self):
         for va, (orig, kind, label) in P.HOOKS.items():
+            if kind == 'ptr':
+                # a vtable slot: exactly one absolute dword is repointed
+                self.assertEqual(len(orig), 4, hex(va))
+                continue
             if orig is not None:
                 self.assertGreaterEqual(len(orig), 5, hex(va))
             self.assertIn(kind, ('call5', 'jmp5'))

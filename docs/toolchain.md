@@ -66,6 +66,36 @@ Ghidra's bundled Linux x86-64 decompiler works as shipped, so the Apple Silicon
 build step below does not apply. Python 3 and GNU `objdump` are already part of
 the Bazzite image.
 
+### SteamOS (Steam Deck)
+
+SteamOS is Arch-based with a read-only image like Bazzite, so the same
+Homebrew path applies, with three differences (verified 2026-10-30 with
+rustc 1.99.1, zig 0.17.0, cargo-zigbuild 0.24.0):
+
+- The image has **no system C compiler** (`cc`/`gcc` are absent, though
+  binutils is there), so Rust cannot link anything for the host target:
+  `cargo install cargo-zigbuild` and `cargo test` both fail with
+  ``linker `cc` not found``. `brew install gcc` provides `gcc-16` (no
+  unversioned `cc`; its post-install step complains about `/usr/bin/cc`,
+  which is harmless). Point the host linker at it in `~/.cargo/config.toml`:
+
+  ```toml
+  [target.x86_64-unknown-linux-gnu]
+  linker = "gcc-16"
+  ```
+
+  The DLL itself is still linked by zig; this only affects host builds.
+- `~/.bashrc` does not source `~/.bashrc.d/`, so put the `PATH` line in
+  `~/.bashrc` itself (brew's `shellenv` line is already there; rustup is
+  keg-only and `cargo-zigbuild` lands in `~/.cargo/bin`):
+
+  ```sh
+  export PATH="/home/linuxbrew/.linuxbrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+  ```
+- Ghidra, the JDK and .NET are only needed to re-decompile; the build,
+  tests and install need just `nasm`, `rustup`, `zig`, `mingw-w64` and
+  `gcc` from brew.
+
 ### Where Windower lives on Linux
 
 If you run Windower through the **Lumoria** Flatpak, its Wine prefix is under
