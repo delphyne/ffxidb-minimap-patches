@@ -41,6 +41,7 @@ pub mod settings;
 pub mod sig;
 pub mod sprites;
 pub mod widescan;
+pub mod xhook;
 pub mod xml;
 
 #[cfg(all(windows, target_arch = "x86"))]

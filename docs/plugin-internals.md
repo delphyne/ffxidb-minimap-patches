@@ -402,6 +402,36 @@ map on it. Presses are the held mask's rising edges frame to frame
 already down does not count. The game has acted on the press by then, so
 it is not blocked (with no menu open, cancel drops the target).
 
+**Gamepad (panning and zooming).** The game's own map pans with the left
+stick and zooms with the right, so the full map does too
+(`Overlay::stick_tick`, from `map_gate`: left stick = view travel of
+`PAD_PAN_PX_PER_S` screen px per second at full deflection, right stick's
+vertical axis = zoom by `PAD_ZOOM_PER_S` per second about the screen
+centre, a radial dead zone of `PAD_DEADZONE`, frame time from
+`GetTickCount` capped at `PAD_MAX_DT_MS`). The sticks are read, and kept
+from the game, through its XInput call: the pad poll (`0bce5a40`) gets the
+pad from the game's own XInput wrapper (`xinputdll.dll`, loaded by
+`0bce8e10`, which `GetProcAddress`es `XInputGetState_`, `XInputSetState_`
+and `XInputEnable_` into `.data 0c136550..58`) via the thunk `0bce8ea0`:
+`push state; push user; call [0c136550]; add esp,8` (cdecl, a standard
+16-byte `XINPUT_STATE`: buttons `+4`, triggers `+6`/`+7`, thumbs `+8..+0xf`
+as i16 left x, left y, right x, right y). While the full map is on the
+plugin points that slot at its own `xhook::get_state`, which calls the
+original, keeps the thumbs, and zeroes them in the game's copy (so the
+character does not walk and the camera does not turn); buttons pass
+through, so the cancel button is read from the logical mask as before.
+`offsets::pad::XINPUT_LOADER_SIG` finds the slot from the loader (the
+match whose pushed name is `XInputGetState_`); the slot is restored on
+unload and when the game has no XInput wrapper loaded (DirectInput pads)
+nothing is installed and the sticks fall back to the input object's bytes
+`+0x250..+0x253` (axis order and sign **unverified**: the raw axes are
+assigned to the logical sticks through the pad configuration, `bce641b..`;
+with that fallback the sticks also still reach the game). After the
+XInput thumbs the poll scales each by 127/32768 into the raw-axis slots
+`[pad+0xa44..+0xa54]` (`bce6f45..`), applies the configuration, a radial
+dead zone of about 98 (`bce6753`), and stores value + 0x80 as bytes
+(`bce67eb..`). Built 2026-10-30, not yet run in game.
+
 **Pointer-mode idle fade.** On either map the overlay is hidden from the
 frame pointer mode is entered until the stored pointer position (`+0xbc`)
 changes, then fades out after `POINTER_IDLE_MS` without a change over

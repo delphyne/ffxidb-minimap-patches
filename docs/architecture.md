@@ -113,7 +113,7 @@ version differ. The rules:
 |---|---|
 | `ffxidb_rs.dll` missing, or built for another API version | every hook falls through to stock; one console line from `ApplySettings` |
 | a panic inside the DLL | caught at the slot boundary; all features switch off until `//load ffxidb`; one console line with the panic message |
-| `//unload ffxidb` / `//load ffxidb` | `cave_unload` calls `unload(this)`, zeroes the API pointer and `FreeLibrary`s `ffxidb_rs.dll`, so the next load maps the file on disk afresh (a rebuilt Rust DLL needs no game restart). The Rust side must therefore leave nothing referenced from outside once `unload` returns: no threads, no installed hooks, no callbacks handed to the game or Hook.dll, no open handles. |
+| `//unload ffxidb` / `//load ffxidb` | `cave_unload` calls `unload(this)`, zeroes the API pointer and `FreeLibrary`s `ffxidb_rs.dll`, so the next load maps the file on disk afresh (a rebuilt Rust DLL needs no game restart). The Rust side must therefore leave nothing referenced from outside once `unload` returns: no threads, no callbacks handed to the game or Hook.dll, no open handles. The one pointer it does plant in the game (the XInput slot, `xhook.rs`, for the full map's sticks) is put back by `unload` before the `FreeLibrary`. |
 | Hook.dll of another version | the element draws through the engine's own pass (visible only outside the map), as before |
 | FFXiMain of another build | the map-window detection stays off (guard bytes), as before |
 | square art not embedded at build time | square mode keeps the round frame and says so |

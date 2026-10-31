@@ -64,8 +64,12 @@ enabled):
   closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
   vtable slot is repointed for this), and so can a gamepad button: run
   `full pad`, press your cancel button, note the index it prints, then
-  `full cancelbutton <index>` (saved). Verified in game 2026-10-30 up to
-  the mouse; the key and button closing are built, not yet run.
+  `full cancelbutton <index>` (saved). On a gamepad the left stick pans
+  and the right stick zooms, like the game's own map; while the full map
+  is open the sticks are kept from the game (through its XInput call), so
+  the character stays put and the camera still. Verified in game
+  2026-10-30 up to the mouse; the key and button closing are built, not
+  yet run; the sticks are built, not yet run.
 - **Map points of interest** — `//ffxidb icons on`. The icons the game's
   full-screen map shows (home points, telepoints, survival guides,
   waypoints, cavernous maws, Eschan portals, ethereal ingresses, zone lines

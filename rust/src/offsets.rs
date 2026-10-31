@@ -71,7 +71,36 @@ pub mod pad {
     pub const HELD: u32 = 0x220;
     /// `CancelButton` value for "none".
     pub const NO_BUTTON: u32 = 0xff;
+    /// The logical sticks in the input object: four unsigned bytes centred
+    /// on 0x80 (the poll stores each axis + 0x80, `bce67eb..`). Two are one
+    /// stick (the radial dead zone pairs +0x252/+0x253); which pair is the
+    /// left stick goes through the pad configuration and is **unverified**:
+    /// assumed left x, left y, right x, right y. Only the fallback when the
+    /// XInput call cannot be intercepted.
+    pub const STICKS: u32 = 0x250;
+    /// The game's XInput wrapper loader (`0bce8e10`): `push <name>; push
+    /// <module>; call esi; mov [slot],eax` once per export. The match whose
+    /// pushed name is `XINPUT_GET_STATE_NAME` gives the slot the poll calls
+    /// `XInputGetState_` through (cdecl: `push, push, call, add esp,8`).
+    pub const XINPUT_LOADER_SIG: &str = "68????????50FFD6A3????????";
+    pub const XINPUT_SIG_NAME: usize = 1;
+    pub const XINPUT_SIG_SLOT: usize = 9;
+    pub const XINPUT_GET_STATE_NAME: &[u8] = b"XInputGetState_\0";
+    /// XINPUT_STATE: the four i16 thumbs start here (left x, left y, right
+    /// x, right y), after the packet number and the buttons/triggers.
+    pub const XI_THUMB: usize = 8;
 }
+
+/// The full-screen map on the gamepad: the left stick pans, the right
+/// stick's vertical axis zooms, both after a radial dead zone (fraction of
+/// full deflection, rescaled so the edge of the zone is zero).
+pub const PAD_DEADZONE: f32 = 0.25;
+/// Pan speed at full deflection, screen px per second.
+pub const PAD_PAN_PX_PER_S: f32 = 1500.0;
+/// Zoom factor per second at full deflection (up = in).
+pub const PAD_ZOOM_PER_S: f32 = 2.5;
+/// A frame longer than this (a stall) counts as this long.
+pub const PAD_MAX_DT_MS: u32 = 100;
 
 pub mod core {
     pub const TEXT_SERVICE: u32 = 0x04;

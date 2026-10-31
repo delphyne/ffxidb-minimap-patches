@@ -84,6 +84,19 @@ pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8) -> Option<
     })
 }
 
+/// A stick after a radial dead zone of `dz` (fraction of full deflection):
+/// zero inside it, rescaled so the zone's edge is zero and full deflection
+/// stays 1 (the magnitude is capped at 1 either way).
+pub fn stick(v: (f32, f32), dz: f32) -> (f32, f32) {
+    let m = (v.0 * v.0 + v.1 * v.1).sqrt();
+    // NaN falls out here too
+    if m.partial_cmp(&dz) != Some(std::cmp::Ordering::Greater) || dz >= 1.0 {
+        return (0.0, 0.0);
+    }
+    let k = ((m - dz) / (1.0 - dz)).min(1.0) / m;
+    (v.0 * k, v.1 * k)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Full {
     pub on: bool,
@@ -210,6 +223,26 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn stick_dead_zone_is_radial_and_rescaled() {
+        assert_eq!(stick((0.0, 0.0), 0.25), (0.0, 0.0));
+        assert_eq!(stick((0.2, 0.1), 0.25), (0.0, 0.0), "inside the zone");
+        let (x, y) = stick((1.0, 0.0), 0.25);
+        assert!(close(x, 1.0) && y == 0.0, "full deflection stays full");
+        let (x, y) = stick((0.0, -0.625), 0.25);
+        assert!(
+            x == 0.0 && close(y, -0.5),
+            "half way out of the zone is half"
+        );
+        let (x, y) = stick((1.0, 1.0), 0.25);
+        assert!(
+            close(x, 1.0 / 2f32.sqrt()) && close(y, x),
+            "capped at unit magnitude"
+        );
+        assert_eq!(stick((f32::NAN, 0.0), 0.25), (0.0, 0.0));
+        assert_eq!(stick((1.0, 0.0), 1.0), (0.0, 0.0), "a zone of all: nothing");
     }
 
     #[test]

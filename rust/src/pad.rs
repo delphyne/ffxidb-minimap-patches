@@ -13,13 +13,48 @@
 //! frame, so a press a menu already consumed is still seen.
 
 use crate::mem::Mem;
-use crate::offsets::pad::{ACCESSOR_SIG, HELD, MIN_MATCHES, SIG_PTR};
+use crate::offsets::pad::{
+    ACCESSOR_SIG, HELD, MIN_MATCHES, SIG_PTR, STICKS, XINPUT_GET_STATE_NAME, XINPUT_LOADER_SIG,
+    XINPUT_SIG_NAME, XINPUT_SIG_SLOT,
+};
 use crate::sig::Pattern;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadAddrs {
     /// The global holding the input object's address.
     pub state_ptr: u32,
+}
+
+/// The table slot the game calls its XInput wrapper's `XInputGetState_`
+/// through: the loader match whose pushed name is that export. None unless
+/// exactly one match names it.
+pub fn resolve_xinput_slot(image: &[u8], base: u32) -> Option<u32> {
+    let pat = Pattern::parse(XINPUT_LOADER_SIG)?;
+    let dword = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+    let mut found = None;
+    for h in pat.find_all(image, 64) {
+        let name = dword(h + XINPUT_SIG_NAME).wrapping_sub(base) as usize;
+        let n = XINPUT_GET_STATE_NAME.len();
+        if name + n <= image.len() && &image[name..name + n] == XINPUT_GET_STATE_NAME {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(dword(h + XINPUT_SIG_SLOT));
+        }
+    }
+    found
+}
+
+/// The sticks from the input object's bytes, each axis -1..1 (the bytes
+/// are centred on 0x80). The axis order and the sign of y are the
+/// assumptions noted at [`STICKS`]; this is only the fallback.
+pub fn read_sticks(mem: &impl Mem, a: &PadAddrs) -> Option<[f32; 4]> {
+    let obj = mem.u32(a.state_ptr);
+    if obj == 0 {
+        return None;
+    }
+    let axis = |i: u32| ((mem.u8(obj + STICKS + i) as f32 - 128.0) / 127.0).clamp(-1.0, 1.0);
+    Some([axis(0), axis(1), axis(2), axis(3)])
 }
 
 /// Find the input object's pointer global in `image` (FFXiMain's live
@@ -56,20 +91,90 @@ pub fn read_held(mem: &impl Mem, a: &PadAddrs) -> Option<u64> {
 pub struct PadState {
     pub checked: bool,
     pub addrs: Option<PadAddrs>,
+    /// The XInput wrapper's `XInputGetState_` slot, for the intercept.
+    pub xinput_slot: Option<u32>,
 }
 
 impl PadState {
-    /// Resolve from `image` the first time; later calls do nothing.
-    pub fn init(&mut self, image: impl FnOnce() -> Vec<u8>) {
+    /// Resolve from `image` (loaded at `base`) the first time; later calls
+    /// do nothing.
+    pub fn init(&mut self, base: u32, image: impl FnOnce() -> Vec<u8>) {
         if self.checked {
             return;
         }
         self.checked = true;
-        self.addrs = resolve(&image());
+        let img = image();
+        self.addrs = resolve(&img);
+        self.xinput_slot = resolve_xinput_slot(&img, base);
     }
 
     pub fn held(&self, mem: &impl Mem) -> Option<u64> {
         read_held(mem, self.addrs.as_ref()?)
+    }
+
+    pub fn sticks(&self, mem: &impl Mem) -> Option<[f32; 4]> {
+        read_sticks(mem, self.addrs.as_ref()?)
+    }
+}
+
+#[cfg(test)]
+mod stick_tests {
+    use super::*;
+
+    /// A fake image with the loader's three GetProcAddress calls.
+    fn loader_image(base: u32, names: &[&[u8]]) -> Vec<u8> {
+        let mut img = vec![0u8; 0x400];
+        let mut at = 0x100usize;
+        let mut strings = 0x300usize;
+        for (i, n) in names.iter().enumerate() {
+            img[strings..strings + n.len()].copy_from_slice(n);
+            let code: Vec<u8> = [0x68u8]
+                .iter()
+                .copied()
+                .chain((base + strings as u32).to_le_bytes())
+                .chain([0x50, 0xff, 0xd6, 0xa3])
+                .chain((0xc136550u32 + 4 * i as u32).to_le_bytes())
+                .collect();
+            img[at..at + code.len()].copy_from_slice(&code);
+            at += code.len() + 6;
+            strings += 0x20;
+        }
+        img
+    }
+
+    #[test]
+    fn xinput_slot_is_the_match_naming_get_state() {
+        let base = 0x0bce0000;
+        let img = loader_image(
+            base,
+            &[
+                b"XInputGetState_\0",
+                b"XInputSetState_\0",
+                b"XInputEnable_\0",
+            ],
+        );
+        assert_eq!(resolve_xinput_slot(&img, base), Some(0xc136550));
+        let img = loader_image(base, &[b"XInputSetState_\0", b"XInputEnable_\0"]);
+        assert_eq!(resolve_xinput_slot(&img, base), None, "no GetState");
+        let img = loader_image(base, &[b"XInputGetState_\0", b"XInputGetState_\0"]);
+        assert_eq!(resolve_xinput_slot(&img, base), None, "ambiguous");
+    }
+
+    #[test]
+    fn sticks_read_the_centred_bytes() {
+        use crate::mem::FakeMem;
+        let mut m = FakeMem::new();
+        let obj = m.alloc(0x300);
+        let ptr = m.alloc_bytes(&obj.to_le_bytes());
+        m.write(obj + STICKS, &[0xff, 0x01, 0x80, 0xc0]);
+        let a = PadAddrs { state_ptr: ptr };
+        let s = read_sticks(&m, &a).unwrap();
+        assert!((s[0] - 1.0).abs() < 1e-6, "0xff is full positive");
+        assert!((s[1] + 1.0).abs() < 1e-6, "0x01 is full negative");
+        assert_eq!(s[2], 0.0, "0x80 is centred");
+        assert!((s[3] - 0.5).abs() < 0.01);
+        m.write(ptr, &[0, 0, 0, 0]);
+        assert_eq!(read_sticks(&m, &a), None, "no input object yet");
     }
 }
 
@@ -134,11 +239,11 @@ mod tests {
         assert_eq!(read_held(&mem, &a), Some((1 << 32) | 0x200));
         assert_eq!(bits((1 << 32) | 0x200), vec![9, 32]);
         let mut st = PadState::default();
-        st.init(|| image(MIN_MATCHES, |_| ptr));
+        st.init(0x0bce0000, || image(MIN_MATCHES, |_| ptr));
         assert!(st.checked);
         assert_eq!(st.held(&mem), Some((1 << 32) | 0x200));
         let mut none = PadState::default();
-        none.init(Vec::new);
+        none.init(0x0bce0000, Vec::new);
         assert!(none.checked && none.addrs.is_none() && none.held(&mem).is_none());
     }
 }

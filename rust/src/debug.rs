@@ -221,6 +221,7 @@ fn full(host: &mut RealHost, ov: &Overlay) {
         ])
     ));
     let pad = &host.glue.pad;
+    let xslot = pad.xinput_slot.unwrap_or(0);
     let ptr = pad.addrs.map_or(0, |a| a.state_ptr);
     let obj = if ptr != 0 && readable(ptr, 4) {
         rd32(ptr)
@@ -260,6 +261,20 @@ fn full(host: &mut RealHost, ov: &Overlay) {
             v.diameter.to_bits(),
             v.map_h.to_bits(),
             v.frame.0.to_bits(),
+        ])
+    ));
+    let t = crate::xhook::thumbs().unwrap_or([0; 4]);
+    host.print(&format!(
+        "fu dbg: xinput slot installed capturing seen lx ly rx ry: {}",
+        line(&[
+            xslot,
+            crate::xhook::installed() as u32,
+            crate::xhook::capturing() as u32,
+            crate::xhook::thumbs().is_some() as u32,
+            t[0] as i32 as u32,
+            t[1] as i32 as u32,
+            t[2] as i32 as u32,
+            t[3] as i32 as u32,
         ])
     ));
     if let Some((s, sq)) = ov.full.saved {

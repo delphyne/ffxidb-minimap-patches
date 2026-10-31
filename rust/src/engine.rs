@@ -473,6 +473,24 @@ pub fn save_all_raw(this: u32, base: u32) {
     unsafe { at!(ThisCall0, base + rva::SAVE_ALL)(tree) };
 }
 
+impl RealHost<'_> {
+    /// Resolve the gamepad addresses once; false when FFXiMain is not there.
+    fn pad_init(&mut self) -> bool {
+        let img = module_base("FFXiMain.dll");
+        if img == 0 {
+            return false;
+        }
+        self.glue.pad.init(img, || image_copy(img));
+        true
+    }
+
+    /// Put the game's XInput slot back (unload: nothing of this DLL may stay
+    /// referenced from the game).
+    pub fn pad_unhook(&mut self) {
+        unsafe { crate::xhook::uninstall() };
+    }
+}
+
 impl Host for RealHost<'_> {
     fn square_flag(&self) -> bool {
         rd8(self.this + fld::SQUARE_FLAG) & 1 != 0
@@ -811,12 +829,31 @@ impl Host for RealHost<'_> {
     }
 
     fn pad_held(&mut self) -> Option<u64> {
-        let img = module_base("FFXiMain.dll");
-        if img == 0 {
+        if !self.pad_init() {
             return None;
         }
-        self.glue.pad.init(|| image_copy(img));
         self.glue.pad.held(&RealMem)
+    }
+
+    fn pad_sticks(&mut self) -> Option<[f32; 4]> {
+        if !self.pad_init() {
+            return None;
+        }
+        // the intercept's raw thumbs when it is in place (the game's own
+        // bytes are zeroed while capturing); the input object otherwise
+        if let Some(t) = crate::xhook::thumbs() {
+            return Some(t.map(|v| (v as f32 / 32767.0).clamp(-1.0, 1.0)));
+        }
+        self.glue.pad.sticks(&RealMem)
+    }
+
+    fn pad_capture(&mut self, on: bool) {
+        if on && self.pad_init() {
+            if let Some(slot) = self.glue.pad.xinput_slot {
+                unsafe { crate::xhook::install(slot) };
+            }
+        }
+        crate::xhook::set_capture(on);
     }
 
     fn settings_get_bool(&self, key: &str) -> bool {

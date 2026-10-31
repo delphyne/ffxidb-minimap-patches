@@ -7,6 +7,20 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-30, later: the full map on the sticks, built, not run.** Left
+stick pans, right stick zooms (plugin-internals.md "Gamepad (panning and
+zooming)"). The sticks come from an intercept of the game's XInput call
+(`xhook.rs`: the `XInputGetState_` slot in the game's import table is
+pointed at the plugin while the map is on, and the thumbs are zeroed in
+what the game sees). To check in game: open the full map, the left stick
+pans it and the character does not move, the right stick zooms it and the
+camera does not turn; `full debug` shows a non-zero `xinput slot`,
+`installed 1`, `capturing 1` while open, `seen 1` once the pad has been
+polled, and the thumbs; `//unload ffxidb` with the map open does not
+crash (the slot is restored first). If the slot resolves to 0 the loader
+signature missed (a DirectInput pad or a changed client) and the sticks
+fall back to the input object's bytes, whose axis order is a guess.
+
 **2026-10-30, the full map verified in game (size, pan, zoom), then
 closing it from the keyboard and a gamepad, built, not re-run.** Escape
 (`<Full> CloseKey`, DirectInput code) closes it through a new `OnKey`

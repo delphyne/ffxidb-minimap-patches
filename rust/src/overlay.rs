@@ -12,8 +12,8 @@ use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
     BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_OUTLINE_UNITS,
-    PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS,
-    ROUND_INSETS,
+    PAD_DEADZONE, PAD_MAX_DT_MS, PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S, PLUS_OUTLINE_UNITS,
+    PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
 };
 use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
@@ -140,6 +140,9 @@ pub struct Overlay {
     pub pad_watch: bool,
     /// The gamepad's held mask last frame (presses are its rising edges).
     pub pad_prev: u64,
+    /// When the sticks were last applied to the full map (None: not since
+    /// it opened), for frame timing.
+    pub stick_ms: Option<u32>,
     pub marker: MarkerLast,
     pub icons_last: IconsLast,
     pub cal: Calibrator,
@@ -171,6 +174,7 @@ impl Default for Overlay {
             key_watch: false,
             pad_watch: false,
             pad_prev: 0,
+            stick_ms: None,
             marker: MarkerLast::default(),
             icons_last: IconsLast::default(),
             cal: Calibrator::default(),
@@ -411,6 +415,7 @@ impl Overlay {
         }
         self.pad_tick(host);
         if self.full.on {
+            self.stick_tick(host);
             self.apply_full(host);
         }
         self.map_open = false;
@@ -462,6 +467,38 @@ impl Overlay {
         }
     }
 
+    /// Once a frame with the full map on: the left stick pans it and the
+    /// right stick's vertical axis zooms it about the screen centre, both
+    /// scaled by the time since the last frame (like the game's own map).
+    fn stick_tick(&mut self, host: &mut impl Host) {
+        let now = host.now_ms();
+        let dt = match self.stick_ms {
+            Some(t) => now.wrapping_sub(t).min(PAD_MAX_DT_MS),
+            None => 0,
+        };
+        self.stick_ms = Some(now);
+        let Some(s) = host.pad_sticks() else {
+            return;
+        };
+        let (lx, ly) = full::stick((s[0], s[1]), PAD_DEADZONE);
+        let (_, ry) = full::stick((s[2], s[3]), PAD_DEADZONE);
+        if dt == 0 || (lx == 0.0 && ly == 0.0 && ry == 0.0) {
+            return;
+        }
+        let secs = dt as f32 / 1000.0;
+        if lx != 0.0 || ly != 0.0 {
+            // the view moves the way the stick points: up shows more of the
+            // north, so the pan (view centre from the player, map px) goes up
+            let z = self.full.zoom.max(full::MIN_ZOOM);
+            self.full.pan.0 += lx * PAD_PAN_PX_PER_S * secs / z;
+            self.full.pan.1 -= ly * PAD_PAN_PX_PER_S * secs / z;
+        }
+        if ry != 0.0 {
+            let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
+            self.full.zoom_about(PAD_ZOOM_PER_S.powf(ry * secs), at);
+        }
+    }
+
     /// Rewrite the stock view for this frame: the map quad covers the
     /// screen, centred, at the session zoom; the square flag makes the dot
     /// clip a square (the whole quad).
@@ -510,6 +547,8 @@ impl Overlay {
         self.apply_full(host);
         // buttons already down (the one that opened the map, say) are not presses
         self.pad_prev = host.pad_held().unwrap_or(0);
+        self.stick_ms = None;
+        host.pad_capture(true);
     }
 
     /// `//ffxidb full off` (and unload): put the stock view back. The
@@ -523,7 +562,9 @@ impl Overlay {
             }
             host.set_view(&v);
             host.set_square_flag(square);
+            host.pad_capture(false);
         }
+        self.stick_ms = None;
     }
 
     /// The frame-texture bind, which RenderImpl does after the map, the
@@ -775,6 +816,9 @@ pub mod tests {
         pub poi: Option<Vec<(crate::poi::Entry, bool)>>,
         pub poi_queries: Vec<(u16, u32)>,
         pub pad: Option<u64>,
+        pub sticks: Option<[f32; 4]>,
+        /// every `pad_capture` call
+        pub captures: Vec<bool>,
         /// the client's icon art by icon id
         pub icon_art: std::collections::HashMap<u8, crate::sprites::IconArt>,
         pub textured: Vec<(u32, Vec<TexVertex>)>,
@@ -889,6 +933,12 @@ pub mod tests {
         }
         fn pad_held(&mut self) -> Option<u64> {
             self.pad
+        }
+        fn pad_sticks(&mut self) -> Option<[f32; 4]> {
+            self.sticks
+        }
+        fn pad_capture(&mut self, on: bool) {
+            self.captures.push(on);
         }
         fn settings_get_bool(&self, key: &str) -> bool {
             *self.bools.get(key).unwrap_or(&false)
@@ -1810,6 +1860,68 @@ pub mod tests {
         o.key_watch = true;
         o.key(&mut h, 0x1c, KEY_PRESSED, 0);
         assert_eq!(h.printed.last().unwrap(), "  key 0x1c down flags 0x40");
+    }
+
+    #[test]
+    fn sticks_pan_and_zoom_the_full_map_and_are_captured_while_it_is_on() {
+        let (mut o, mut h) = with_full();
+        h.now_ms = 5000;
+        h.sticks = Some([1.0, 0.0, 0.0, 0.0]);
+        o.map_gate(&mut h);
+        assert!(h.captures.is_empty(), "off: the pad is the game's");
+        o.full_enter(&mut h);
+        assert_eq!(h.captures, vec![true]);
+        let z = o.full.zoom;
+        let pan = o.full.pan;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan, "the first frame only starts the clock");
+        // 100 ms of full right: 150 screen px of view travel, in map px
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.pan.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert_eq!(o.full.pan.1, pan.1);
+        // up moves the view up (the pan goes negative in y)
+        let pan = o.full.pan;
+        h.sticks = Some([0.0, 1.0, 0.0, 0.0]);
+        h.now_ms += 50;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan.0, pan.0);
+        assert!((o.full.pan.1 - (pan.1 - 75.0 / z)).abs() < 1e-3);
+        // inside the dead zone: nothing; a stall is capped at 100 ms
+        let pan = o.full.pan;
+        h.sticks = Some([0.15, -0.15, 0.0, 0.0]);
+        h.now_ms += 5000;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan);
+        h.sticks = Some([-1.0, 0.0, 0.0, 0.0]);
+        h.now_ms += 5000;
+        o.map_gate(&mut h);
+        assert!(
+            (o.full.pan.0 - (pan.0 - 150.0 / z)).abs() < 1e-3,
+            "capped stall"
+        );
+        // right stick up zooms in about the screen centre, down zooms out
+        assert_eq!(o.full.zoom, z);
+        h.sticks = Some([0.0, 0.0, 0.0, 1.0]);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.zoom - z * PAD_ZOOM_PER_S.powf(0.1)).abs() < 1e-3);
+        h.sticks = Some([0.0, 0.0, 0.0, -1.0]);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.zoom - z).abs() < 1e-3);
+        // no pad state at all: nothing moves
+        let pan = o.full.pan;
+        h.sticks = None;
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan);
+        // closing hands the sticks back
+        o.full_exit(&mut h);
+        assert_eq!(h.captures, vec![true, false]);
+        assert_eq!(o.stick_ms, None);
+        o.full_exit(&mut h);
+        assert_eq!(h.captures.len(), 2, "already off: not repeated");
     }
 
     #[test]

@@ -182,6 +182,7 @@ extern "system" fn unload(plugin: u32) {
     let this = plugin.wrapping_add(crate::offsets::this::PLUGIN_TO_MINIMAP);
     with_state(this, (), |ov, host| {
         ov.full_exit(host);
+        host.pad_unhook();
         host.delete_element();
         host.release_sprites();
         host.diagnostic(Diag::WatchStop, &Overlay::default());

@@ -133,6 +133,12 @@ pub trait Host {
     /// The logical buttons held this poll (`pad::read_held`), or None when
     /// the client build is not matched or there is no input object yet.
     fn pad_held(&mut self) -> Option<u64>;
+    /// The sticks, left x, left y, right x, right y, each -1..1 with up and
+    /// right positive; None when no pad state can be read.
+    fn pad_sticks(&mut self) -> Option<[f32; 4]>;
+    /// While on, the sticks are withheld from the game (they would walk the
+    /// character and turn the camera under the full map).
+    fn pad_capture(&mut self, on: bool);
 
     // --- settings tree and file -------------------------------------------
     fn settings_get_bool(&self, key: &str) -> bool;
