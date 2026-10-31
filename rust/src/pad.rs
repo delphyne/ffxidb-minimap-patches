@@ -30,7 +30,8 @@ pub fn resolve(image: &[u8]) -> Option<PadAddrs> {
     if hits.len() < MIN_MATCHES {
         return None;
     }
-    let ptr_at = |at: usize| u32::from_le_bytes(image[at + SIG_PTR..at + SIG_PTR + 4].try_into().unwrap());
+    let ptr_at =
+        |at: usize| u32::from_le_bytes(image[at + SIG_PTR..at + SIG_PTR + 4].try_into().unwrap());
     let p = ptr_at(hits[0]);
     if p != 0 && hits.iter().all(|&h| ptr_at(h) == p) {
         Some(PadAddrs { state_ptr: p })
@@ -85,8 +86,8 @@ mod tests {
     /// One accessor's opening bytes from the 2026-10-30 image (`0be01dc4`),
     /// pointer `0c1c1d44`.
     const MATCH: [u8; 28] = [
-        0xa1, 0x44, 0x1d, 0x1c, 0x0c, 0x8b, 0x80, 0x38, 0x02, 0x00, 0x00, 0xe9, 0x98, 0x00,
-        0x00, 0x00, 0x8b, 0x0d, 0x44, 0x1d, 0x1c, 0x0c, 0x8b, 0x81, 0x28, 0x02, 0x00, 0x00,
+        0xa1, 0x44, 0x1d, 0x1c, 0x0c, 0x8b, 0x80, 0x38, 0x02, 0x00, 0x00, 0xe9, 0x98, 0x00, 0x00,
+        0x00, 0x8b, 0x0d, 0x44, 0x1d, 0x1c, 0x0c, 0x8b, 0x81, 0x28, 0x02, 0x00, 0x00,
     ];
 
     fn image(copies: usize, ptr_of: impl Fn(usize) -> u32) -> Vec<u8> {
@@ -106,7 +107,11 @@ mod tests {
         assert_eq!(Pattern::parse(ACCESSOR_SIG).unwrap().len(), MATCH.len());
         let a = resolve(&image(MIN_MATCHES, |_| 0x0c1c_1d44)).unwrap();
         assert_eq!(a.state_ptr, 0x0c1c_1d44);
-        assert_eq!(resolve(&image(MIN_MATCHES - 1, |_| 0x0c1c_1d44)), None, "too few");
+        assert_eq!(
+            resolve(&image(MIN_MATCHES - 1, |_| 0x0c1c_1d44)),
+            None,
+            "too few"
+        );
         assert_eq!(
             resolve(&image(MIN_MATCHES, |i| 0x0c1c_1d44 + (i == 3) as u32 * 4)),
             None,

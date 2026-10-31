@@ -42,8 +42,10 @@ impl Minimap {
         {
             return None;
         }
-        let x = (map.0 * self.u_per_map_px - self.player_uv.0) / self.u_per_screen_px + self.center.0;
-        let y = (map.1 * self.u_per_map_px - self.player_uv.1) / self.u_per_screen_px + self.center.1;
+        let x =
+            (map.0 * self.u_per_map_px - self.player_uv.0) / self.u_per_screen_px + self.center.0;
+        let y =
+            (map.1 * self.u_per_map_px - self.player_uv.1) / self.u_per_screen_px + self.center.1;
         if x.is_finite() && y.is_finite() {
             Some((x, y))
         } else {
@@ -195,7 +197,11 @@ mod tests {
         // degenerate limits
         assert_eq!(pin(c, (160.0, 180.0), 0.0, false), (c, true));
         assert_eq!(pin(c, (f32::NAN, 0.0), 50.0, false), (c, true));
-        assert_eq!(pin(c, c, 0.0, false), (c, false), "at the centre: nothing to pin");
+        assert_eq!(
+            pin(c, c, 0.0, false),
+            (c, false),
+            "at the centre: nothing to pin"
+        );
     }
 
     fn bbox(v: &[ColorVertex]) -> (f32, f32, f32, f32) {

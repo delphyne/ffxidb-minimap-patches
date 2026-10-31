@@ -98,7 +98,10 @@ mod tests {
         // 288 image rows are visible: 98.5 .. 386.5
         assert_eq!(map_px_from_view((0.0, 2159.0), &v, 2.5), Some((0, 386)));
         // one grid cell is 32 * 3 * 2.5 = 240 screen px wide
-        assert_eq!(map_px_from_view((240.0 * 2.0, 0.0), &v, 2.5), Some((64, 98)));
+        assert_eq!(
+            map_px_from_view((240.0 * 2.0, 0.0), &v, 2.5),
+            Some((64, 98))
+        );
     }
 
     #[test]
@@ -112,7 +115,10 @@ mod tests {
         assert_eq!(v.visible_origin(), (150.0, 206.5));
         // 128 x 72 image px visible; the far corner is inside the image
         assert_eq!(map_px_from_view((0.0, 0.0), &v, 2.5), Some((150, 206)));
-        assert_eq!(map_px_from_view((3839.0, 2159.0), &v, 2.5), Some((277, 278)));
+        assert_eq!(
+            map_px_from_view((3839.0, 2159.0), &v, 2.5),
+            Some((277, 278))
+        );
         // the top of the image scrolled off: pointer above row 0 is impossible
         // here, but a view panned to the top edge gives None above it
         let top = MapView {

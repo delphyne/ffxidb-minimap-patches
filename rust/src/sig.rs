@@ -128,7 +128,10 @@ mod tests {
         hay[40] = 0;
         assert_eq!(p.find_unique(&hay), Some(10));
         assert!(!p.matches_at(&hay, 60), "no room at the end");
-        assert!(p.find_all(&hay[..5], 10).is_empty(), "haystack shorter than the pattern");
+        assert!(
+            p.find_all(&hay[..5], 10).is_empty(),
+            "haystack shorter than the pattern"
+        );
     }
 
     #[test]

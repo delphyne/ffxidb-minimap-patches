@@ -239,7 +239,11 @@ mod tests {
 
     #[test]
     fn opacity_byte_matches_the_stock_setter() {
-        assert_eq!(opacity_byte(100), 254, "floor(254.999..), as the stock does");
+        assert_eq!(
+            opacity_byte(100),
+            254,
+            "floor(254.999..), as the stock does"
+        );
         assert_eq!(opacity_byte(50), 127);
         assert_eq!(opacity_byte(1), 2);
         assert_eq!(opacity_byte(0), 0);

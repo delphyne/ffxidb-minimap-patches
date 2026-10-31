@@ -222,9 +222,16 @@ fn full(host: &mut RealHost, ov: &Overlay) {
     ));
     let pad = &host.glue.pad;
     let ptr = pad.addrs.map_or(0, |a| a.state_ptr);
-    let obj = if ptr != 0 && readable(ptr, 4) { rd32(ptr) } else { 0 };
+    let obj = if ptr != 0 && readable(ptr, 4) {
+        rd32(ptr)
+    } else {
+        0
+    };
     let held = if obj != 0 && readable(obj + crate::offsets::pad::HELD, 8) {
-        (rd32(obj + crate::offsets::pad::HELD), rd32(obj + crate::offsets::pad::HELD + 4))
+        (
+            rd32(obj + crate::offsets::pad::HELD),
+            rd32(obj + crate::offsets::pad::HELD + 4),
+        )
     } else {
         (0, 0)
     };

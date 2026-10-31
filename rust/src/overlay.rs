@@ -362,8 +362,14 @@ impl Overlay {
             return;
         }
         if self.pad_watch {
-            let b: Vec<String> = crate::pad::bits(pressed).iter().map(u32::to_string).collect();
-            host.print(&format!("  pad pressed: button {} (held mask {held:#x})", b.join(", ")));
+            let b: Vec<String> = crate::pad::bits(pressed)
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            host.print(&format!(
+                "  pad pressed: button {} (held mask {held:#x})",
+                b.join(", ")
+            ));
         }
         let cancel = self.full_cfg.cancel_button;
         if self.full.on && cancel < 64 && pressed & (1u64 << cancel) != 0 {
@@ -1626,10 +1632,18 @@ pub mod tests {
         assert!(o.full.on);
         // the close key: map off, press and release both blocked. The
         // flags and blocked bytes arrive with uninitialised upper bytes.
-        assert!(o.key(&mut h, DIK_ESCAPE, 0xdead_ee00 | KEY_PRESSED | 0x03, 0x0012_3400));
+        assert!(o.key(
+            &mut h,
+            DIK_ESCAPE,
+            0xdead_ee00 | KEY_PRESSED | 0x03,
+            0x0012_3400
+        ));
         assert!(!o.full.on);
         assert_eq!(h.view, stock);
-        assert!(o.key(&mut h, DIK_ESCAPE, 0xdead_ee00, 0x0012_3400), "the release of a consumed press");
+        assert!(
+            o.key(&mut h, DIK_ESCAPE, 0xdead_ee00, 0x0012_3400),
+            "the release of a consumed press"
+        );
         assert!(!o.key(&mut h, DIK_ESCAPE, 0, 0), "a later release passes");
         // no close key configured
         o.full_cfg.close_key = 0;
@@ -1663,7 +1677,10 @@ pub mod tests {
         h.pad = Some((1 << 9) | (1 << 12) | (1 << 33));
         o.map_gate(&mut h);
         assert!(o.full.on);
-        assert_eq!(h.printed.last().unwrap(), "  pad pressed: button 33 (held mask 0x200001200)");
+        assert_eq!(
+            h.printed.last().unwrap(),
+            "  pad pressed: button 33 (held mask 0x200001200)"
+        );
         // no button configured, no input object: nothing happens
         o.full_cfg.cancel_button = crate::offsets::pad::NO_BUTTON;
         h.pad = None;
