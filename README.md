@@ -5,7 +5,13 @@ closed-source minimap plugin for Windower 4 (Final Fantasy XI). It adds optional
 in-game features to the plugin as a binary patch, since there is no source and
 the DLL cannot be rebuilt.
 
-Current features (both **off by default** — a patched plugin looks stock until
+The patch is a **hybrid**: a small assembly shim inside the patched
+`FFXIDB.dll` loads a companion `ffxidb_rs.dll` written in Rust and forwards
+every hook to it. All feature logic is Rust and unit-tested on the host; the
+assembly only moves registers. [docs/architecture.md](docs/architecture.md)
+draws the line.
+
+Current features (all **off by default** — a patched plugin looks stock until
 enabled):
 
 - **Square minimap mode** — `//ffxidb square`. Complete.
@@ -20,10 +26,69 @@ enabled):
   `//ffxidb coords mapcal <L-N>` with the pointer on the top-left corner of
   grid cell L-N, twice for two cells far apart (or `mapcal` with the
   pointer on your own marker). `//ffxidb coords followonmap off` disables it.
+  On either map the label stays hidden until the mouse moves, and fades out
+  after five seconds without a move so it does not sit over the map.
   **Work in progress:** the calibration assumes a fixed view, but the
-  game's map can be panned and zoomed, so the numbers are only right in the
-  view that was calibrated; reading the live view from the game is the next
-  step (HANDOFF-coords.md, "NEXT: pointer coordinates").
+  game's map opens already zoomed and panned and can be re-panned and
+  zoomed, so the numbers are only right in the view that was calibrated;
+  reading the live view from the game is the next step (HANDOFF-coords.md,
+  "NEXT: pointer coordinates").
+- **Wide-scan tracking marker** — `//ffxidb track on`. While a wide-scan
+  target is being tracked (the game's full-screen map shows a large plus on
+  it), the same plus is drawn on the minimap at the target's position; when
+  the target is outside the minimap's view the plus is pinned to the map's
+  edge in the target's direction, centred on the frame line (circle or
+  square to match the frame).
+  `//ffxidb track` lists its settings (`enabled`, `color`, `size`),
+  `//ffxidb track <setting> <value>` sets one; they persist as a `<Track>`
+  block in `settings/FFXIDB.xml`. The game's tracking state is found with the
+  byte signature Windower's LuaCore uses, so it follows client updates
+  (docs/plugin-internals.md "Wide scan"). **Built 2026-10-22, not yet run in
+  game**; `//ffxidb track debug` prints what it resolved and drew.
+- **Full-screen map** — `//ffxidb full` (or `fs`) toggles the minimap into
+  a full-screen map drawn over everything else: the same renderer, so the
+  map image, entity dots, hover labels, ranges, the tracking marker and the
+  points of interest all come along, without the ring or mask. Drag with
+  the mouse to pan, use the wheel to zoom about the pointer; `full zoom+`
+  / `zoom-` and `full center` do the same from the keyboard (bind them
+  with Windower's `bind`). It opens showing the whole map; `full zoom
+  <percent of fit>` sets the opening zoom and persists as a `<Full>` block.
+  `full opacity <percent>` gives the full map an opacity of its own (the
+  map and frame quads' alpha, what the stock `opacity` sets for the
+  minimap); `full opacity minimap` (the default) leaves it at whatever the
+  minimap's is. Saved as `<Opacity>` in the `<Full>` block, a plain
+  percentage or the word `minimap`.
+  The coordinate overlay, when enabled, follows the pointer on it. Two new
+  hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
+  RenderImpl's view-centre store (the pan). Escape closes it (`full
+  closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
+  vtable slot is repointed for this), and so can a gamepad button: run
+  `full pad`, press your cancel button, note the index it prints, then
+  `full cancelbutton <index>` (saved). On a gamepad the left stick pans
+  and the right stick zooms, like the game's own map; while the full map
+  is open the sticks are kept from the game (through its XInput call), so
+  the character stays put and the camera still. Verified in game
+  2026-10-30 up to the mouse; the key and button closing are built, not
+  yet run; the sticks are built, not yet run.
+- **Map points of interest** — `//ffxidb icons on`. The icons the game's
+  full-screen map shows (home points, telepoints, survival guides,
+  waypoints, cavernous maws, Eschan portals, ethereal ingresses, zone lines
+  and floor changes) are drawn on the minimap as small glyphs at their map
+  positions, read live from the client's own per-zone data through the
+  game's resource lookup, so nothing has to be kept up to date. Points the
+  game shows as unavailable (an unregistered home point, an unread guide)
+  are dimmed and blink like the game's own map draws them (`showlocked
+  false` hides them, `blink false` holds them steady); `showexits false`
+  hides zone lines and floor changes. `//ffxidb icons` lists its settings
+  (`enabled`, `size`, `showlocked`, `showexits`, `style`, `opacity`,
+  `blink`); they persist as an `<Icons>`
+  block. The icons are the client's own art, borrowed at run time from the
+  UI sprites the full-screen map draws them with (no files read, nothing
+  extracted); `style glyph` uses the patch's simple shapes instead, which
+  are also the fallback on an unmatched client build. **Built 2026-10-23,
+  not yet run in game**; `//ffxidb icons debug` prints what it resolved
+  and read (docs/plugin-internals.md "Map points of interest", "Map icon
+  art").
 - **Coordinate overlay** — `//ffxidb coords enabled true`. Shows `(x, y) F-7`
   under the map. `//ffxidb coords` lists its settings (`enabled`, `font`,
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
@@ -42,19 +107,30 @@ everything from it.
 
 ```
 docs/
-  toolchain.md        what to install (Ghidra, NASM, JDK, Python, ILSpy)
+  architecture.md     the three layers and the rule for what goes where
+  toolchain.md        what to install (Ghidra, NASM, JDK, Python, ILSpy, Rust, zig)
   decompiling.md      regenerate the readable C from your own binaries
   patching.md         build and apply the patch
   plugin-internals.md the reverse-engineered API: functions, offsets, vtables
+rust/                 ffxidb_rs.dll: every feature, parser and layout rule
+  src/api.rs          the slot table the shim calls (checked against patch/rs_api.inc)
+  src/overlay.rs, command.rs, layout.rs, ...   host-independent logic + tests
+  src/widescan.rs, sig.rs, marker.rs           the tracking marker: state, signature, geometry
+  src/poi.rs, sprites.rs, icons.rs             the game's map points of interest: table fetch, the client's icon art, glyph fallback
+  src/full.rs                                  the full-screen map: geometry, pan, zoom, mouse
+  src/engine.rs       the only code that dereferences game memory
+patch/
+  cave.asm            the shim (NASM): loader + hook stubs, no logic
+  rs_api.inc          slot offsets the shim uses
+  patch_ffxidb.py     the PE patcher (assembles the shim, wires the hooks)
+  test_patch_ffxidb.py unit tests for the patcher's relocation/help logic
+  make_square_art.py  generates the square frame/mask (+ insets) from the stock round frame
 tools/
   decompile.sh        drive Ghidra headless -> decompiled C + indexes
   ghidra/             Ghidra scripts + the recovered function-name maps
   analysis/           helpers: resource extractor, xref/string/vtable tools
-patch/
-  cave.asm            the injected code (NASM)
-  patch_ffxidb.py     the PE patcher (assembles the cave, wires the hooks)
-  make_square_art.py  generates the square frame/mask from the stock round frame
-HANDOFF-coords.md     spec and build notes for the coordinate overlay
+  smoke_test.sh       load the built DLL in a 32-bit Wine process
+HANDOFF-coords.md     spec and status notes for the coordinate overlay
 ```
 
 ## Quickstart
@@ -68,8 +144,9 @@ HANDOFF-coords.md     spec and build notes for the coordinate overlay
 ## Target version
 
 Everything targets FFXIDB.dll **v1.2.3.14** (md5
-`9f2b05108d6ceed113fae1f1f2755498`). The hook addresses and the function-name
-map are version-specific; a different plugin version needs them re-derived.
+`9f2b05108d6ceed113fae1f1f2755498`). The hook addresses, the RVAs in
+`rust/src/offsets.rs` and the function-name map are version-specific; a
+different plugin version needs them re-derived.
 
 ## Scope and intent
 

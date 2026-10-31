@@ -7,6 +7,210 @@ validated by running it in-game.
 
 ## Where we are
 
+**2026-10-30, later: the full map on the sticks, built, not run.** Left
+stick pans, right stick zooms (plugin-internals.md "Gamepad (panning and
+zooming)"). The sticks come from an intercept of the game's XInput call
+(`xhook.rs`: the `XInputGetState_` slot in the game's import table is
+pointed at the plugin while the map is on, and the thumbs are zeroed in
+what the game sees). To check in game: open the full map, the left stick
+pans it and the character does not move, the right stick zooms it and the
+camera does not turn; `full debug` shows a non-zero `xinput slot`,
+`installed 1`, `capturing 1` while open, `seen 1` once the pad has been
+polled, and the thumbs; `//unload ffxidb` with the map open does not
+crash (the slot is restored first). If the slot resolves to 0 the loader
+signature missed (a DirectInput pad or a changed client) and the sticks
+fall back to the input object's bytes, whose axis order is a guess.
+
+**2026-10-30, the full map verified in game (size, pan, zoom), then
+closing it from the keyboard and a gamepad, built, not re-run.** Escape
+(`<Full> CloseKey`, DirectInput code) closes it through a new `OnKey`
+override: the patcher's first `ptr` hook rewrites the FfxiDB vtable slot
+`+0x78` to `cave_key` → the `key` slot (API v3). The gamepad reads the
+game's own logical-button mask (plugin-internals.md "Gamepad"); the
+cancel bit is not known statically, so `full pad` prints the index of
+each press and `full cancelbutton <index>` sets it. To check: Escape
+closes the map and the game does not also react to it; `full pad` prints
+a bit when a pad button is pressed; `full debug` shows `pad checked 1`
+and a non-zero `stateptr`/`obj`.
+
+**2026-10-29, second run of the full map, three fixes, not re-run:** the
+map opened off-centre (the view was centred on the player; now on the map
+image, `full center`/`full player`), everything on it was 7× too big (the
+pixels per unit had been raised; now the quad grows in units at the stock
+scale), and the icon art was half transparent (the game draws sprites with
+MODULATE2X; now the same, plus `icons opacity <0..100>`).
+
+**2026-10-29, crash on `//unload` with the full map on, fixed.** OnUnload
+is a virtual override and gets the *plugin object*, not the minimap state
+(which sits 0x148 bytes in; plugin-internals.md "Plugin SDK"); the unload
+slot treated it as the state, so `full_exit`'s view restore wrote floats
+over the plugin object's vtable and core pointer, and the label deletion
+that followed faulted on `[[P+0x378]+4]` = the frame's Y. The slot now
+adds 0x148 and deletes the label through `M+0x230` like everything else.
+Rebuilt, not re-run.
+
+**2026-10-29, first run of the full map:** the frame vanished and the
+drag worked, but the map did not resize (the screen size was read off the
+wrong object; now from the graphics-info object the text service hands
+out, as LoadMapForZone does) and the player marker stayed at the screen
+centre while the map panned (now the frame origin is shifted by minus the
+pan just before the marker is drawn, at the frame-texture bind). Rebuilt,
+not yet re-run; `full debug` prints `info+0x3160..0x3174`, which must
+hold 3840 and 2160 at `+0x3164`/`+0x3168`.
+
+**2026-10-29, later: full-screen map added (`//ffxidb full`), not yet run
+in game.** The stock minimap grown to the screen (plugin-internals.md
+"The full-screen map"): two new hooks (MouseImpl entry, RenderImpl's
+view-centre store), API version 2, so **both** DLLs changed. First check:
+`//ffxidb full`, then `full debug` (the `core+3164..3170` dwords must be
+the back buffer's width and height, 3840 2160 here; if `+0x3168` is not
+the height, `screen_size` needs the right field), drag, wheel, `full
+off` must put the minimap back where it was. The pan hook sits at an
+untested site; a crash on the first frame with the full map on points at
+it (the stub replays `mov eax,[eax]; call [eax+0xc8]`).
+
+**2026-10-29: first in-game run of the icons.** Everything resolved (all
+20 pages, 576 entries in Whitegate, every icon's texture) but nothing was
+drawn: the entry coordinates are world yalms, not map pixels, so every
+point was clipped. Fixed by converting through the plugin's map record
+for the entry's zone and submap (`Entry::map_px(&MapRecord)`, the stock
+`100225d0` lookup, the formula from the transform's disassembly). Not yet
+re-run: `icons debug` now prints the record and each entry's computed
+map px next to the raw values; compare with a known home point.
+
+**2026-10-23, later: the icons now use the client's own art.** The map
+window draws its icons from a global UI sprite group (`sprites.rs`,
+plugin-internals.md "Map icon art"); the patch reads the part for each
+icon id and binds the game's texture with the sprite's UVs. In game, after
+`icons on`, `icons debug` lists one line per icon id `0c..13`: `no art`
+means the part or its texture was not found (then the glyphs are drawn);
+check that first with the map never opened in the session, then after
+opening it once. `icons style glyph` switches back to the shapes.
+
+**2026-10-23: map points of interest (`//ffxidb icons`) added, not yet run
+in game.** The icons the game's full-screen map draws (home points,
+guides, waypoints, maws, exits) come from per-zone client resources; the
+map window fetches them through the game's resource lookup and the patch
+now does the same (`rust/src/poi.rs`, `icons.rs`; everything decoded from
+one signature on the window's page loop, see plugin-internals.md "Map
+points of interest"). Reuses the `render` slot, a third settings block
+`<Icons>`, API version unchanged; only `ffxidb_rs.dll` and the help text
+changed. Both DLLs are built and installed in the Lumoria prefix. First
+in-game check: `//ffxidb icons on`, then `//ffxidb icons debug`: the first
+line must show non-zero addresses (signature matched), the second a
+non-zero `pages`/`entries` count after a moment, then compare glyph
+positions with the full map (`showexits false` to declutter). If the
+glyphs are offset or scaled wrong, the entry coordinates are not in the
+plugin's map-pixel space; the raw `x y` in the debug lines against a known
+home point's map pixel will say by how much. The tracking marker from the
+22nd is still unverified in game too.
+
+**2026-10-22, late: wide-scan tracking marker added, not yet run in game.**
+Separate feature (`//ffxidb track`, `<Track>` block, `rust/src/widescan.rs`,
+`sig.rs`, `marker.rs`), reusing the `render` slot — no new hook, API version
+unchanged, so only `ffxidb_rs.dll` and the help text in the patched DLL
+changed. The game's tracking struct is found with LuaCore's own byte
+signature (`A1????????85C0742AF780`, decoded like LuaCore: `[imm32] +
+disp32 - 0x10`), the target is placed with the stock entity transform fed a
+bare position record, and the plus is drawn through the device wrapper with
+the range-ring drawer's state sequence (plugin-internals.md "Wide scan",
+"Device"). First in-game check: `//ffxidb track on`, track something with
+wide scan, then `//ffxidb track debug` (resolved addresses, struct, marker
+position). Unverified assumptions: the device slots take the device as a
+stdcall stack argument (as the ring drawer's disassembly shows), and the
+tracking struct's floats are in entity order (x, z, y), as LuaCore labels
+them.
+
+**2026-10-22, night: the map view state is found.** `//unload` + `//load`
+with a rebuilt Rust DLL works in game (free-on-unload verified, no crash).
+`coords watch` ran through open / pan / pan back / zoom in / zoom out /
+close, then a zoom-only session (log copied to the session scratchpad;
+the facts are in plugin-internals.md "FFXiMain menus"). Result: the view
+state is a heap struct at `[mapframe+0x0c]`; `+0x24`/`+0x28` are pan,
+`+0x58` is the zoom (3.0 min … 12.0 max, continuous, limits at
+`+0x60`/`+0x64`), `+0x3c`/`+0x40` also move with zoom. Nothing else in
+the object or its pointer targets moves with the view. FFXiMain also keeps
+the live object pointer at `.data` RVA `0x621890`. From the user: pan is
+the left stick (numpad 2/4/6/8 unconfirmed), zoom the right stick or
+numpad 9/3 or `,`/`.`, smooth not stepped; the map is never fully visible,
+min zoom is edge-to-edge horizontally with the top/bottom cut off; the
+window itself does not move. The
+units were then read from the decompiled dump (Ghidra headless on
+`ffximain_dump.bin`, `tools/ghidra/DumpRefs.java` + `FindFieldUsers.java`;
+the analysis took 4 minutes): pan is in map px with the visible top-left
+at `pan - base` (`base` = shorts at `+0x54`/`+0x56`), zoom is UI units per
+map px, and the UI ("menu") size is 1536×864 here = back buffer / Windower
+uiscale. Full field list in plugin-internals.md. **Verified in game ("perfect"):** `menu::read_map_view` + `grid::map_px_from_view`; the
+pointer branch of `Overlay::overlay` now uses the live view (`image =
+mouse / ui_scale / zoom + pan - base`), hides the box when the pointer is
+off the image, and falls back to the `mapcal` rect only when the view is
+unreadable. The remaining assumption is `ui_scale` (`this+0xc4`) as
+screen px per menu unit: correct on this 3840-wide setup (3840 / 2.5 =
+1536) but not yet checked at another window size; `coords watch`'s
+`dwell` lines (mouse, player map px, view floats) are the tool to check
+it with. The image dump and the watch log are kept outside the repo
+(scratchpad of the 2026-10-22 session; regenerate with `dumpimg` /
+`watch`).
+
+**2026-10-22, evening: `coords watch` added for the pan/zoom hunt.** The
+in-game check of the Rust build is clean (no crashes; pointer-follow and the
+saved rect work). Inputs, from the user: **pan** = controller left stick
+(numpad 2/4/6/8 reportedly, unconfirmed); **zoom** = right stick up/down,
+numpad 9/3, or `,` / `.`. Plan step 1 (dump the mapframe object while
+panning) could not be done by hand: the object exists only while the map is
+open, and the chat input is unavailable then, so `coords debug` reports it
+as `00000000` and `coords mem #addr` can never see it (`coords mem 0` also
+armed a zero-frame delay that never fired; now rejected). New unlisted
+subcommand `coords watch` (toggle, `debug.rs` `watch`): armed from chat, it
+runs every frame from `map_gate`; when the mapframe object appears it logs
+the object (0x100 bytes), its header, every pointer found in it with 0x80
+bytes behind each, and the image locations pointing at the object; then
+every 5 frames it logs each changed dword (object and pointer targets) with
+the mouse position; on close it logs how often each offset changed.
+Everything appends to `C:\ffxidb_watch.txt` in the Wine prefix
+(`drive_c/ffxidb_watch.txt`); chat only gets open/close one-liners. The
+shim used to leak `ffxidb_rs.dll`'s module reference, so `//load ffxidb`
+reused the stale copy and a rebuilt Rust DLL needed a game restart;
+`cave_unload` now zeroes the API pointer and `FreeLibrary`s it (see
+docs/architecture.md for the lifetime rule this imposes on the Rust side).
+Untested in game at the time of writing. Next: confirm `//unload` +
+`//load` works, run the watch (open, rest, pan, zoom, close), then diff
+the log.
+
+**2026-10-22, later: the Rust hybrid is verified in game.** Two crashes on
+the first launch, both in `map_loaded` code that had never executed in the
+port: (1) `this+0x210` is a *pointer to* the texture-factory holder, not the
+holder (one indirection dropped in the port; offsets.rs/plugin-internals.md
+now say so); (2) the stock `sprite_create` (`0x100675a0`) is stdcall (`ret
+0x10`), not cdecl as the old shim's comment claimed — the shim's `add
+esp,0x10` was masked by its `mov esp,ebp` epilogue, the Rust cdecl
+declaration was not, and `map_loaded` returned into garbage with ESP 32
+bytes high. Every stock RVA in offsets.rs was then checked against its `ret
+imm` in the stock DLL; all match. After the fixes: launch, square mode,
+overlay placement, `coords` setting changes + save, zoning, and `//load
+ffxidb` all work. **`mapcal` ran for the first time:** on Western Adoulin
+with the map zoomed in and panned (visible rows 5–12, image ~2000 px tall,
+top 515 px above the screen) two corner samples (D-8, I-10) gave `MapX
+MapY MapW MapH = 1 -515 1924 2023`. The 512 px image is square, so W≠H by
+5% is sample error: the fit is per axis and the samples were only two rows
+apart. Cheap improvement not yet done: fit one uniform scale (the game
+never stretches the image) in `mapcal.rs`. Still unanswered, and needed
+for the live-view work: what the overlay reads when hovering a known cell
+in that calibrated view; how pan/zoom are driven (keys/drag/wheel, fixed
+steps?), and whether a whole-image fitted view exists. The screenshot
+confirms the default/first view is already zoomed and panned, so a static
+rect is only ever right for one view.
+
+**2026-10-22: ported to the Rust hybrid (branch `rust-hybrid`).** All
+overlay, square-mode, settings, command and map-gate logic moved from
+`patch/cave.asm` (3,100 lines) into `rust/` (`ffxidb_rs.dll`), with unit
+tests for every piece that needed an in-game fix before (UI-scale layout,
+the TinyXML text-vs-comment save, Shift-JIS dashes, the frame insets, the
+menu walk). The cave is now a 440-line shim. Behaviour is meant to be
+identical; the hybrid build was first run in game later the same day (see
+the note above; see "Code map" for where things live now, and
+docs/architecture.md for the split).
+
 **2026-10-21, late: overlay invisible at Windower `uiscale 2.5` — fixed and
 verified in game, as is pointer-follow (the box tracks the pointer on the
 full-screen map reading `coords: run mapcal`; `mapcal` itself is still
@@ -23,10 +227,10 @@ crashes during login with a clean rebuild of the HideOnMap commit, cause
 unknown (no backtrace; Lumoria log keeping is now on), and one on alt-tab
 with the current build.
 
-**Resume at "NEXT: pointer coordinates on the full-screen map (pan/zoom)"
-below (2026-10-21).** Everything through the pointer-follow plumbing and
-the `mapcal` stopgap is built and installed; pointer-follow is verified in
-game (box tracks the pointer), `mapcal` is untried; the open
+**The "NEXT: pointer coordinates on the full-screen map (pan/zoom)" section
+below is done as of 2026-10-22 (live view); it is kept as the record of how.** Everything through the pointer-follow plumbing and
+the `mapcal` stopgap is built, installed and run in game (Rust hybrid);
+`mapcal` works but is only as good as its two samples; the open
 problem is reading the map's live pan/zoom view from FFXiMain. The notes
 that follow are the running history, oldest first.
 
@@ -544,37 +748,31 @@ map menu is open, plus hiding the overlay element.
 
 ## Code map
 
-All overlay code is in `patch/cave.asm`:
+Logic lives in `rust/src/`; the shim in `patch/cave.asm` only forwards. The
+asm labels in the hook table are unchanged.
 
-| label | role | hook |
+| Rust | role | reached from (asm stub → slot) |
 |---|---|---|
-| `co_create` | create + configure the element | called from `cave_loadtex` (hook `0x10073ced`, every map load) |
-| `co_render` | per-frame hook wrapper around `co_overlay` | hooked at `RenderImpl` `0x10071667` |
-| `co_overlay` | compute (player position, or the pointer's map pixel through the calibrated rect), format, place and draw (or hide) the element; sets the pointer-mode flag `g_co_ptr` | from `co_render` and, while the minimap is hidden by the map, from `cave_mapgate` |
-| `co_mapcal` | `coords mapcal [<L-N>\|reset]`: two-sample fit of the map image's screen rect into `MapX/MapY/MapW/MapH`, then save | command path |
-| `co_style` | push font/size/colours/background to the element | from `co_create`, `cave_apply`, the set command |
-| `cave_unload` | delete the overlay element on plugin unload | hooked at `OnUnload` `0x1006a476` |
-| `co_load_hook`, `co_load_block` | read the `<Coords>` block from the settings file | jmp at section loader `0x1003b3eb` |
-| `cave_save`, `co_save_block`, `co_xml_add_text`, `co_xml_elem_kill` | write the `<Coords>` block on every full save | call at `FUN_100238d0` `0x100239e2` |
-| `co_find_key`, `co_set_idx`, `co_set_*`, `co_parse_bool/int/sint/color`, `co_ieq` | table-driven setting lookup and validation (`co_key_tab`) | shared by loader and command |
-| `co_fmt_value`, `co_show_line`, `co_print`, `co_hex8`, `co_strcpy`, `co_join` | formatting and console output | command path |
-| `co_build` | assemble the `(x, y) L-N` string | — |
-| `co_itoa` | signed int → ASCII | — |
-| `co_position` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the frame quad and the box size `g_co_ew`/`g_co_eh`; in pointer mode, centred `co_ptr_gap` px below the mouse (`this+0xbc`/`+0xc0`) | — |
-| `cave_mapgate` | per-frame map-open test (`co_map_open`); hides the minimap (`HideOnMap`) and draws the overlay at the pointer while hidden (`FollowOnMap`) | `RenderImpl` `0x10070bbc` |
-| `cave_apply` | reads `Square`, re-applies the overlay style | `ApplySettings` `0x10072479` |
-| `cave_command` | `square`/`sq` toggle; `coords`/`co` show/set | dispatcher `0x10070a54` |
-| `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
+| `exports.rs` | `ffxidb_rs_api`, the slots, the state lock, `catch_unwind` | all stubs via `rs_ensure` |
+| `overlay.rs` `Overlay::render` / `overlay` | compute (player position, or the pointer's map pixel through the calibrated rect), format, place and draw (or hide) the element | `co_render` → `RS_RENDER`; `cave_mapgate` → `RS_MAP_GATE` while the minimap is hidden |
+| `overlay.rs` `Overlay::map_gate` | per-frame map-open test; hides the minimap (`HideOnMap`) and draws the overlay at the pointer while hidden (`FollowOnMap`) | `cave_mapgate` (`RenderImpl` `0x10070bbc`) |
+| `overlay.rs` `Overlay::apply_settings` | reads `Square`, re-applies the overlay style | `cave_apply` (`ApplySettings` `0x10072479`) |
+| `command.rs` | `square`/`sq` toggle; `coords`/`co` show/set; `mapcal`, `debug`, `hook`, `mem`, `find`, `ptrs`, `dumpimg` | `cave_command` (dispatcher `0x10070a54`) |
+| `mapcal.rs` | two-sample fit of the map image's screen rect into `MapX/MapY/MapW/MapH` | `command.rs` |
+| `layout.rs` | y from `VAlign`/`Y` and x from `HAlign`/`X` against the visible frame and the box extents; pointer mode 20 px below the mouse; UI-scale units | `overlay.rs` |
+| `grid.rs` | map px → `(x, y) L-N`; pointer → map px through the rect | `overlay.rs` |
+| `settings.rs` | the 15 settings, names, parse/format | everything |
+| `xml.rs` | read the `<Coords>` block; write it through `XmlSink` | `co_load_hook` → `RS_LOAD_ELEM` (loader `0x1003b3eb`); `cave_save` → `RS_SAVE_GLOBAL` (`FUN_100238d0` `0x100239e2`) |
+| `engine.rs` | `RealHost`: element create/style/delete, sprites, settings tree, console, FFXiMain, TinyXML | `cave_loadtex` → `RS_MAP_LOADED` (`0x10073ced`); `cave_unload` → `RS_UNLOAD` (`0x1006a476`); `tramp_mask`/`tramp_frame` → `RS_TEXTURE` |
+| `menu.rs` | FFXiMain guard + `mapframe` menu walk (`co_ffx_init`/`co_map_find`/`co_map_open` before) | `engine.rs` |
+| `hookdll.rs` | Hook.dll base recovery and update/draw routine addresses (`co_hook_resolve` before) | `engine.rs` |
+| `debug.rs` | the diagnostic dumps | `command.rs` via `Host::diagnostic` |
+| `patch/cave.asm` `co_help` | help text (stock + 2 lines) | pointer/length patches at `0x1006a3e6..` and `0x10070195..` |
+| `patch/cave.asm` `cave_dotclip` | round/square clip metric (live xmm; stays in asm) | `0x1006f23c` |
 
-Globals live in `cave.asm`'s data section: `g_co_on`, `g_co_label`, `g_co_size`
-/ `g_co_sizei`, `g_co_fg`, `g_co_bg`, `g_co_cx`, `g_co_cy`, `g_co_va`, `g_co_ha`,
-`g_co_hidemap`, `g_co_follow`, `g_co_mapopen`, `g_co_ptr`, `g_co_mapx` /
-`g_co_mapy` / `g_co_mapw` / `g_co_maph` (+ `co_map_vars`), `g_cal_n` / `g_cal`,
-`g_co_ew` / `g_co_eh`, `g_co_fontlist` /
-`g_co_font`, the `co_key_tab` setting table, and the text buffers `g_co_out`,
-`g_co_val`, `g_co_join`.
-
-The text-element method table and the device method table are in
-[docs/plugin-internals.md](docs/plugin-internals.md). The calling convention is:
-push args, push the element/device last, `call [vtable + idx]`, stdcall (no
-cleanup).
+State that used to be `g_co_*` globals is `Overlay` (settings, calibrator,
+`hook_on`, `map_open`, `pointer_mode`, `mem_delay`, the last frame's values)
+and `engine::Glue` (element pointer, Hook.dll routines, sprites, FFXiMain
+state, the font list). The text-element method table and the device method
+table are in [docs/plugin-internals.md](docs/plugin-internals.md) and
+restated as constants in `rust/src/offsets.rs`.

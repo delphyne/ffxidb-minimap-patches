@@ -1,0 +1,379 @@
+//! The full-screen map: the stock minimap grown to cover the screen, with a
+//! solid mask and no frame, panned by dragging and zoomed with the wheel.
+//! Everything the stock renderer draws (map, dots, labels, ranges) comes
+//! along for free; the patch only rewrites the view fields every frame,
+//! shifts the view centre by the pan (the `pan` hook, right after
+//! RenderImpl stores the player's texture position), and owns the mouse
+//! while the mode is on (the `mouse` hook at MouseImpl's entry). Pure
+//! geometry and input logic; the overlay applies it through the host.
+//!
+//! The quad is grown by raising its size *in minimap units* while the
+//! pixels per unit stay the stock value: the stock renderer sizes every
+//! dot, label and marker by the pixels per unit, so raising that instead
+//! (a first version did) blows them up with the map.
+
+/// The stock view fields the full map overwrites every frame while it is
+/// on (and restores on exit): the frame quad's top-left and size in units,
+/// the map quad's diameter in units, the pixels per unit, the texture
+/// units per screen pixel (the zoom), the centre and the opacity byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct View {
+    pub left: f32,
+    pub top: f32,
+    pub ppu: f32,
+    pub u_per_screen_px: f32,
+    pub center: (f32, f32),
+    /// The map quad's width and height in units (`+0x24`, `+0x28`).
+    pub diameter: f32,
+    pub map_h: f32,
+    pub frame: (f32, f32),
+    /// The stock opacity byte (`+0x30`, alpha 0..255): the map and frame
+    /// quads' diffuse alpha, what `//ffxidb opacity` sets.
+    pub opacity: u8,
+}
+
+/// Screen px per map px.
+pub const MIN_ZOOM: f32 = 0.25;
+pub const MAX_ZOOM: f32 = 64.0;
+/// Zoom factor per wheel notch and per `zoom+`/`zoom-` command.
+pub const WHEEL_STEP: f32 = 1.15;
+pub const CMD_STEP: f32 = 1.25;
+/// The map image's size in map px (the stock `+0x14` is 1/512).
+pub const MAP_PX: f32 = 512.0;
+
+/// The opacity byte for a percentage, as the stock setter computes it:
+/// `floor(percent * 2.55)` in doubles, so 100 gives 254 (2.55 is not
+/// exact), the same byte `//ffxidb opacity 100` stores.
+pub fn opacity_byte(percent: u32) -> u8 {
+    (percent.min(100) as f64 * 2.55) as u8
+}
+
+/// Mouse event kinds as MouseImpl receives them.
+pub const MOUSE_MOVE: u32 = 0;
+pub const MOUSE_DOWN: u32 = 1;
+pub const MOUSE_UP: u32 = 2;
+pub const MOUSE_WHEEL: u32 = 10;
+
+/// The zoom that shows the whole map: the 512 px image on the screen's
+/// smaller side.
+pub fn fit_zoom(screen: (f32, f32)) -> f32 {
+    (screen.0.min(screen.1) / MAP_PX).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+/// The view for a screen at the stock pixels per unit: the map quad covers
+/// the screen's larger side (its diameter in units grown to match), the
+/// frame quad the same size and centred with it, the zoom and opacity as
+/// given.
+pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8) -> Option<View> {
+    if !(screen.0 > 0.0 && screen.1 > 0.0 && ppu > 0.0 && zoom > 0.0) {
+        return None;
+    }
+    let side = screen.0.max(screen.1);
+    let units = side / ppu;
+    let center = (screen.0 * 0.5, screen.1 * 0.5);
+    Some(View {
+        left: center.0 - side * 0.5,
+        top: center.1 - side * 0.5,
+        ppu,
+        u_per_screen_px: 1.0 / (MAP_PX * zoom),
+        center,
+        diameter: units,
+        map_h: units,
+        frame: (units, units),
+        opacity,
+    })
+}
+
+/// A stick after a radial dead zone of `dz` (fraction of full deflection):
+/// zero inside it, rescaled so the zone's edge is zero and full deflection
+/// stays 1 (the magnitude is capped at 1 either way).
+pub fn stick(v: (f32, f32), dz: f32) -> (f32, f32) {
+    let m = (v.0 * v.0 + v.1 * v.1).sqrt();
+    // NaN falls out here too
+    if m.partial_cmp(&dz) != Some(std::cmp::Ordering::Greater) || dz >= 1.0 {
+        return (0.0, 0.0);
+    }
+    let k = ((m - dz) / (1.0 - dz)).min(1.0) / m;
+    (v.0 * k, v.1 * k)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Full {
+    pub on: bool,
+    /// This session's zoom, screen px per map px.
+    pub zoom: f32,
+    /// The view centre's offset from the player, map px.
+    pub pan: (f32, f32),
+    pub dragging: bool,
+    pub last_mouse: (f32, f32),
+    /// The stock view and square flag, saved when the mode was entered.
+    pub saved: Option<(View, bool)>,
+    /// This frame's geometry (None until the screen size is known).
+    pub view: Option<View>,
+}
+
+impl Full {
+    /// Start the mode: remember the stock state, take the zoom (0 = fit),
+    /// centre the view on the map image (so the whole map sits centred on
+    /// screen at the fit zoom) when the player's map position is known.
+    pub fn enter(
+        &mut self,
+        stock: View,
+        square: bool,
+        screen: Option<(f32, f32)>,
+        zoom: f32,
+        player: Option<(f32, f32)>,
+    ) {
+        self.on = true;
+        self.saved = Some((stock, square));
+        self.dragging = false;
+        self.zoom = if zoom > 0.0 {
+            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            screen.map_or(2.0, fit_zoom)
+        };
+        self.view = None;
+        self.center_map(player);
+    }
+
+    /// Stop the mode; returns what to restore.
+    pub fn exit(&mut self) -> Option<(View, bool)> {
+        self.on = false;
+        self.dragging = false;
+        self.view = None;
+        self.saved.take()
+    }
+
+    /// Put the map image's centre at the view centre (no pan when the
+    /// player's position is unknown).
+    pub fn center_map(&mut self, player: Option<(f32, f32)>) {
+        self.pan = match player {
+            Some((px, py)) => (MAP_PX * 0.5 - px, MAP_PX * 0.5 - py),
+            None => (0.0, 0.0),
+        };
+    }
+
+    /// Put the player at the view centre.
+    pub fn center_player(&mut self) {
+        self.pan = (0.0, 0.0);
+    }
+
+    pub fn set_zoom(&mut self, z: f32) {
+        self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    /// Zoom by `factor` keeping the map point under `at` (screen px) still.
+    pub fn zoom_about(&mut self, factor: f32, at: (f32, f32)) {
+        let old = self.zoom;
+        self.set_zoom(old * factor);
+        if let Some(v) = self.view {
+            let k = 1.0 / old - 1.0 / self.zoom;
+            self.pan.0 += (at.0 - v.center.0) * k;
+            self.pan.1 += (at.1 - v.center.1) * k;
+        }
+    }
+
+    /// A mouse event while the mode is on. Returns true when consumed: a
+    /// left drag pans (the map follows the pointer), the wheel zooms about
+    /// the pointer. `flag` set means another handler already took it.
+    pub fn mouse(&mut self, kind: u32, delta: i32, flag: u32, pos: (f32, f32)) -> bool {
+        if !self.on || flag != 0 {
+            return false;
+        }
+        match kind {
+            MOUSE_DOWN => {
+                self.dragging = true;
+                self.last_mouse = pos;
+                true
+            }
+            MOUSE_MOVE => {
+                if !self.dragging {
+                    return false;
+                }
+                let z = self.zoom.max(MIN_ZOOM);
+                self.pan.0 -= (pos.0 - self.last_mouse.0) / z;
+                self.pan.1 -= (pos.1 - self.last_mouse.1) / z;
+                self.last_mouse = pos;
+                true
+            }
+            MOUSE_UP => {
+                let was = self.dragging;
+                self.dragging = false;
+                was
+            }
+            MOUSE_WHEEL => {
+                let notches = if delta.abs() >= 120 {
+                    delta / 120
+                } else {
+                    delta.signum()
+                };
+                if notches != 0 {
+                    self.zoom_about(WHEEL_STEP.powi(notches), pos);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn stick_dead_zone_is_radial_and_rescaled() {
+        assert_eq!(stick((0.0, 0.0), 0.25), (0.0, 0.0));
+        assert_eq!(stick((0.2, 0.1), 0.25), (0.0, 0.0), "inside the zone");
+        let (x, y) = stick((1.0, 0.0), 0.25);
+        assert!(close(x, 1.0) && y == 0.0, "full deflection stays full");
+        let (x, y) = stick((0.0, -0.625), 0.25);
+        assert!(
+            x == 0.0 && close(y, -0.5),
+            "half way out of the zone is half"
+        );
+        let (x, y) = stick((1.0, 1.0), 0.25);
+        assert!(
+            close(x, 1.0 / 2f32.sqrt()) && close(y, x),
+            "capped at unit magnitude"
+        );
+        assert_eq!(stick((f32::NAN, 0.0), 0.25), (0.0, 0.0));
+        assert_eq!(stick((1.0, 0.0), 1.0), (0.0, 0.0), "a zone of all: nothing");
+    }
+
+    #[test]
+    fn fit_shows_the_whole_map_on_the_smaller_side() {
+        assert!(close(fit_zoom((3840.0, 2160.0)), 2160.0 / 512.0));
+        assert!(close(fit_zoom((1024.0, 768.0)), 1.5));
+        assert_eq!(fit_zoom((1.0, 1.0)), MIN_ZOOM);
+    }
+
+    #[test]
+    fn geometry_covers_the_screen_at_the_stock_scale() {
+        let v = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc).unwrap();
+        assert_eq!(v.ppu, 2.5, "the stock pixels per unit stay");
+        assert!(
+            close(v.diameter * v.ppu, 3840.0),
+            "map quad spans the larger side"
+        );
+        assert_eq!(v.frame, (v.diameter, v.diameter));
+        assert_eq!(v.map_h, v.diameter);
+        assert_eq!(v.center, (1920.0, 1080.0));
+        assert!(close(v.left, 0.0) && close(v.top, 1080.0 - 1920.0));
+        assert!(close(v.u_per_screen_px, 1.0 / 2048.0));
+        assert_eq!(v.opacity, 0xcc);
+        assert_eq!(geometry((0.0, 100.0), 2.5, 4.0, 0xff), None);
+        assert_eq!(geometry((100.0, 100.0), 0.0, 4.0, 0xff), None);
+    }
+
+    #[test]
+    fn opacity_byte_matches_the_stock_setter() {
+        assert_eq!(
+            opacity_byte(100),
+            254,
+            "floor(254.999..), as the stock does"
+        );
+        assert_eq!(opacity_byte(50), 127);
+        assert_eq!(opacity_byte(1), 2);
+        assert_eq!(opacity_byte(0), 0);
+        assert_eq!(opacity_byte(1000), 254, "clamped like the stock command");
+    }
+
+    fn full() -> Full {
+        let mut f = Full::default();
+        f.enter(View::default(), false, Some((1000.0, 500.0)), 0.0, None);
+        f.view = geometry((1000.0, 500.0), 1.0, f.zoom, 0xff);
+        f
+    }
+
+    #[test]
+    fn enter_takes_the_setting_or_fits_centres_the_map_and_exit_restores() {
+        let stock = View {
+            left: 10.0,
+            top: 20.0,
+            ppu: 1.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            center: (134.0, 144.0),
+            diameter: 220.0,
+            map_h: 220.0,
+            frame: (248.0, 248.0),
+            opacity: 0xcc,
+        };
+        let mut f = Full::default();
+        f.enter(
+            stock,
+            true,
+            Some((1000.0, 500.0)),
+            0.0,
+            Some((300.0, 180.0)),
+        );
+        assert!(f.on);
+        assert!(close(f.zoom, 500.0 / 512.0));
+        assert_eq!(f.pan, (-44.0, 76.0), "view centre at the map's centre");
+        f.enter(stock, true, Some((1000.0, 500.0)), 3.0, None);
+        assert!(close(f.zoom, 3.0));
+        assert_eq!(f.pan, (0.0, 0.0), "no player position: no pan");
+        f.enter(stock, true, None, 0.0, None);
+        assert!(close(f.zoom, 2.0), "no screen size yet: a sane default");
+        f.enter(stock, true, None, 1000.0, None);
+        assert!(close(f.zoom, MAX_ZOOM));
+        f.center_map(Some((256.0, 200.0)));
+        assert_eq!(f.pan, (0.0, 56.0));
+        f.center_player();
+        assert_eq!(f.pan, (0.0, 0.0));
+        f.dragging = true;
+        assert_eq!(f.exit(), Some((stock, true)));
+        assert!(!f.on && !f.dragging);
+        assert_eq!(f.exit(), None);
+    }
+
+    #[test]
+    fn dragging_pans_against_the_zoom() {
+        let mut f = full();
+        f.set_zoom(2.0);
+        assert!(
+            !f.mouse(MOUSE_MOVE, 0, 0, (100.0, 100.0)),
+            "a move without a drag is not ours"
+        );
+        assert!(f.mouse(MOUSE_DOWN, 0, 0, (100.0, 100.0)));
+        assert!(f.mouse(MOUSE_MOVE, 0, 0, (140.0, 90.0)));
+        // the map followed the pointer: 40 px right = 20 map px, so the
+        // view centre moved 20 map px left
+        assert!(close(f.pan.0, -20.0) && close(f.pan.1, 5.0));
+        assert!(f.mouse(MOUSE_UP, 0, 0, (140.0, 90.0)));
+        assert!(!f.mouse(MOUSE_UP, 0, 0, (140.0, 90.0)), "no drag to end");
+        assert!(
+            !f.mouse(MOUSE_DOWN, 0, 1, (0.0, 0.0)),
+            "already handled elsewhere"
+        );
+        f.on = false;
+        assert!(!f.mouse(MOUSE_DOWN, 0, 0, (0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_wheel_zooms_about_the_pointer() {
+        let mut f = full();
+        f.set_zoom(2.0);
+        // pointer 100 px right of the centre (500, 250)
+        assert!(f.mouse(MOUSE_WHEEL, 120, 0, (600.0, 250.0)));
+        assert!(close(f.zoom, 2.0 * WHEEL_STEP));
+        // the map point under the pointer stays: pan.x = 100 * (1/2 - 1/2.3)
+        assert!(close(f.pan.0, 100.0 * (0.5 - 1.0 / (2.0 * WHEEL_STEP))));
+        assert!(close(f.pan.1, 0.0));
+        let z = f.zoom;
+        assert!(f.mouse(MOUSE_WHEEL, -1, 0, (500.0, 250.0)));
+        assert!(
+            close(f.zoom, z / WHEEL_STEP),
+            "a small delta counts as one notch"
+        );
+        assert!(f.mouse(MOUSE_WHEEL, 0, 0, (500.0, 250.0)));
+        assert!(close(f.zoom, z / WHEEL_STEP), "zero delta: nothing");
+        f.set_zoom(1000.0);
+        assert!(close(f.zoom, MAX_ZOOM));
+        assert!(!f.mouse(7, 0, 0, (0.0, 0.0)), "unknown kinds pass through");
+    }
+}

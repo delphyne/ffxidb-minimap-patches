@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Apply the square-minimap toggle to FFXIDB.dll 1.2.3.14.
+"""Patch FFXIDB.dll 1.2.3.14 to load ffxidb_rs.dll and hand its hooks to it.
 
 Pipeline:
   1. verify the input DLL
-  2. append a new RWX section holding the code cave + square PNG art
-     (assembled from cave.asm with NASM at the section's load address)
-  3. emit base relocations for every absolute address in the cave, so the
+  2. append a new RWX section holding the shim (assembled from cave.asm +
+     rs_api.inc with NASM at the section's load address)
+  3. emit base relocations for every absolute address in the shim, so the
      patch survives the DLL being loaded away from its preferred base (it
      always is: polhook and every Windower plugin prefer 0x10000000)
-  4. rewrite the call/jump sites in .text to reach the cave
+  4. rewrite the call/jump sites in .text to reach the shim
   5. verify every edit against the exact bytes it is expected to replace
 
 Nothing in the stock .rsrc, the object size, or existing code paths changes:
-the flag lives in unused object padding (this+0x383) and the square sprites live
-in the new section, so a stock FFXIDB behaves identically with the flag clear.
+the square flag lives in unused object padding (this+0x383), and every feature
+lives in ffxidb_rs.dll (built from rust/), which the shim loads from the
+plugin's own directory. Without that DLL the patched plugin behaves as stock.
 
-usage: patch_ffxidb.py <in FFXIDB.dll> <square_frame.png> <square_mask.png> <out.dll>
+usage: patch_ffxidb.py <in FFXIDB.dll> <out.dll>
 """
 import sys, os, struct, hashlib, subprocess, shutil, tempfile, re
 
@@ -31,6 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # in-place hooks: va -> (expected original bytes, patch-kind, cave-label)
 #   'call5' : 5-byte call rel32 + NOPs to fill the original slot
 #   'jmp5'  : 5-byte jmp  rel32 + NOPs to fill the original slot
+#   'ptr'   : a 4-byte absolute pointer (a vtable slot) repointed at the cave;
+#             the slot must already carry a stock base relocation
 HOOKS = {
     0x10072479: (bytes.fromhex('8b45ec83f80f'),             'call5', 'cave_apply'),    # ApplySettings
     0x10070a54: (bytes.fromhex('8b7dcc8d75c0'),             'jmp5',  'cave_command'),  # dispatcher fallthrough
@@ -43,6 +46,9 @@ HOOKS = {
     0x1003b3eb: (bytes.fromhex('8b4f1885c90f8427010000'),   'jmp5',  'co_load_hook'),  # settings section loader (<Coords> block)
     0x100239e2: (bytes.fromhex('8985bcfdffff'),             'call5', 'cave_save'),     # full settings rewrite (<global> created)
     0x10070bbc: (bytes.fromhex('80be3802000000'),           'call5', 'cave_mapgate'),  # RenderImpl 'map loaded' check: skip the draw while the game map is open
+    0x10072540: (bytes.fromhex('538bdc83ec08'),             'jmp5',  'cave_mouse'),    # MouseImpl entry: the full-screen map owns the mouse
+    0x10070c76: (bytes.fromhex('8b00ff90c8000000'),         'jmp5',  'cave_pan'),      # RenderImpl, after the view centre is stored: apply the pan
+    0x100b553c: (bytes.fromhex('c0770710'),                 'ptr',   'cave_key'),      # FfxiDB vtable slot OnKey (+0x78): WindowerPlugin::OnKey default -> the cave
 }
 # help text: the stock copies 0x43f bytes from .rdata 0x100ad5f8 with
 # `mov ecx,0x10f; rep movsd; movsw; movsb` at two sites (OnLoad 0x1006a3d8..,
@@ -67,9 +73,9 @@ def die(msg):
     sys.stderr.write('error: ' + msg + '\n'); sys.exit(1)
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 3:
         die(__doc__)
-    inp, png_frame, png_mask, outp = sys.argv[1:5]
+    inp, outp = sys.argv[1:3]
     d = bytearray(open(inp, 'rb').read())
     if hashlib.md5(d).hexdigest() != ORIG_MD5:
         die('input is not FFXIDB.dll 1.2.3.14 (md5 mismatch)')
@@ -121,16 +127,19 @@ def main():
     # address and the stock image base shifted: the dwords that follow a
     # shift are absolute references (into the cave or into the stock image)
     # and need base relocations.
-    code, syms = assemble(cave_va, base, png_frame, png_mask)
-    p_cave, _  = assemble(cave_va + CAVE_PROBE, base, png_frame, png_mask)
-    p_stock, _ = assemble(cave_va, base + STOCK_PROBE, png_frame, png_mask)
+    code, syms = assemble(cave_va, base)
+    p_cave, _  = assemble(cave_va + CAVE_PROBE, base)
+    p_stock, _ = assemble(cave_va, base + STOCK_PROBE)
     abs_offs = find_absolute_refs(code, p_cave, CAVE_PROBE, p_stock, STOCK_PROBE)
 
     # new relocation table = the stock table followed by blocks for the cave,
     # placed after the code in .sqmod; the directory is repointed to it.
     old_rva, old_size = struct.unpack_from('<II', d, reloc_dir)
     old_tab = bytes(d[va_off(base + old_rva) : va_off(base + old_rva) + old_size])
-    walk_reloc_table(old_tab)   # sanity: it must parse exactly to its size
+    stock_relocs = walk_reloc_table(old_tab)   # sanity: it must parse exactly to its size
+    for va, (orig, kind, label) in HOOKS.items():
+        if kind == 'ptr' and va - base not in stock_relocs:
+            die('pointer hook %08x has no stock base relocation' % va)
     cave_rva = cave_va - base
     tab_off = align(len(code), 4)
     table = old_tab + reloc_blocks([cave_rva + o for o in abs_offs])
@@ -155,7 +164,9 @@ def main():
     for va, (orig, kind, label) in HOOKS.items():
         o = va_off(va)
         target = syms[label]
-        if orig is None:               # dot-clip window
+        if kind == 'ptr':              # a vtable slot: the loader relocates it
+            struct.pack_into('<I', d, o, target)
+        elif orig is None:             # dot-clip window
             n = DOTCLIP_END - va
             rel = target - (va + 5)
             d[o:o+n] = b'\xe9' + struct.pack('<i', rel) + b'\x90' * (n - 5)
@@ -189,38 +200,15 @@ def help_values(syms):
         out[va] = {'len': n, 'len4': n // 4, 'ptr': syms['co_help']}[kind]
     return out
 
-def frame_insets(png):
-    """Visible extent of the frame art inside its texture, as fractions of the
-    texture size: (top, top+bottom, left, left+right).  The engine stretches the
-    whole texture over the frame quad, so the overlay anchors to quad +/- these
-    times the quad size rather than to the quad edge.  Only solid pixels
-    (alpha >= 200) count: the art has a faint 5 px glow (alpha 46) outside the
-    navy line and a white fade inside it, and the line is what reads as the
-    frame edge."""
-    sys.path.insert(0, HERE)
-    from make_square_art import load_rgba
-    w, h, px = load_rgba(png)
-    a = lambda x, y: px[(y*w+x)*4+3]
-    rows = [y for y in range(h) if any(a(x, y) >= 200 for x in range(w))]
-    cols = [x for x in range(w) if any(a(x, y) >= 200 for y in range(h))]
-    t, b = rows[0], h - 1 - rows[-1]
-    l, r = cols[0], w - 1 - cols[-1]
-    return t / h, (t + b) / h, l / w, (l + r) / w
-
-def assemble(cave_va, image_base, png_frame, png_mask):
+def assemble(cave_va, image_base):
     nasm = shutil.which('nasm') or '/opt/homebrew/bin/nasm'
     with tempfile.TemporaryDirectory() as td:
         shutil.copy(os.path.join(HERE, 'cave.asm'), os.path.join(td, 'cave.asm'))
-        shutil.copy(png_frame, os.path.join(td, 'frame.png'))
-        shutil.copy(png_mask,  os.path.join(td, 'mask.png'))
+        shutil.copy(os.path.join(HERE, 'rs_api.inc'), os.path.join(td, 'rs_api.inc'))
         wrapper = ('%%define CAVE_VA 0x%08x\n'
                    '%%define IMAGE_BASE 0x%08x\n'
-                   '%%define PNG_FRAME "frame.png"\n'
-                   '%%define PNG_MASK "mask.png"\n'
-                   '%%define SQ_INS_T %.6f\n%%define SQ_INS_TB %.6f\n'
-                   '%%define SQ_INS_L %.6f\n%%define SQ_INS_LR %.6f\n'
                    '[map all cave.map]\n'
-                   '%%include "cave.asm"\n') % ((cave_va, image_base) + frame_insets(png_frame))
+                   '%%include "cave.asm"\n') % (cave_va, image_base)
         open(os.path.join(td, 'build.asm'), 'w').write(wrapper)
         r = subprocess.run([nasm, '-f', 'bin', 'build.asm', '-o', 'cave.bin'],
                            cwd=td, capture_output=True, text=True)
@@ -233,8 +221,9 @@ def assemble(cave_va, image_base, png_frame, png_mask):
             if m:
                 syms[m.group(2)] = int(m.group(1), 16)
         for need in ('cave_apply', 'cave_command', 'cave_loadtex', 'tramp_mask',
-                     'tramp_frame', 'cave_dotclip', 'co_render', 'co_create', 'cave_unload',
-                     'co_load_hook', 'cave_save', 'cave_mapgate', 'co_help', 'co_help_end'):
+                     'tramp_frame', 'cave_dotclip', 'co_render', 'cave_unload',
+                     'co_load_hook', 'cave_save', 'cave_mapgate', 'rs_ensure',
+                     'co_help', 'co_help_end'):
             if need not in syms:
                 die('symbol %s missing from map' % need)
         return bindata, syms
@@ -314,7 +303,8 @@ def walk_reloc_table(tab):
 
 def verify(path, cave_va, syms, cave_reloc_rvas, old_tab):
     """Self-check the written file: every hook site must now hold a 5-byte
-    rel32 branch whose target is exactly its cave label, the cave's new
+    rel32 branch whose target is exactly its cave label (or, for a pointer
+    hook, the label's address), the cave's new
     section must be present and mapped, and the relocation directory must
     carry the stock table plus exactly the cave's absolute references."""
     d = open(path, 'rb').read()
@@ -337,6 +327,10 @@ def verify(path, cave_va, syms, cave_reloc_rvas, old_tab):
 
     for va, (orig, kind, label) in HOOKS.items():
         o = off(va)
+        if kind == 'ptr':
+            if struct.unpack_from('<I', d, o)[0] != syms[label]:
+                die('verify: pointer hook %08x does not hold %s' % (va, label))
+            continue
         op = d[o]
         if op not in (0xE8, 0xE9):
             die('verify: hook %08x not a branch' % va)

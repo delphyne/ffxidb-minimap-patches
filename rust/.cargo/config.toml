@@ -1,0 +1,6 @@
+# Cross-build settings for the 32-bit Windows DLL. `cargo test` on the host is
+# unaffected (no target given -> host target).
+[target.i686-pc-windows-gnu]
+# Static libgcc/libgcc_eh: without this the DLL imports libgcc_s_dw2-1.dll,
+# which the game directory does not have.
+rustflags = ["-C", "target-feature=+crt-static"]

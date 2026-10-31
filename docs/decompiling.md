@@ -48,6 +48,21 @@ The addresses in `ffxidb_names.tsv` are for FFXIDB.dll **v1.2.3.14** (md5
 addresses and the name map will be wrong — check the version before relying on
 the names.
 
+### A second look at an analysed image
+
+`tools/ghidra/DecompileAt.java` decompiles the functions at the given
+addresses plus what they call, from a project that is already analysed, so
+a follow-up question costs seconds instead of the full analysis:
+
+```sh
+"$GHIDRA_HOME/support/analyzeHeadless" <project dir> <project> \
+  -process <imported file> -noanalysis -scriptPath tools/ghidra \
+  -postScript DecompileAt.java out.c 0x0be3b9e0 0x0bed9420
+```
+
+(`DumpRefs.java` is the first pass: it decompiles whatever references the
+given data addresses, for example string constants.)
+
 ## .NET launcher (Windower.exe)
 
 ```sh

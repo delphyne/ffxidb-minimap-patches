@@ -1,0 +1,2088 @@
+//! The coordinate overlay, the wide-scan tracking marker, the game's map
+//! points of interest and the game-map gate: everything that happens per
+//! frame, written against [`Host`] so it runs under test with a mock.
+
+use crate::art::SQUARE_INSETS;
+use crate::full::{self, Full};
+use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
+use crate::host::{Diag, Host, Style, TexVertex};
+use crate::icons::{art_diffuse, color, glyph_with_outline, locked_color, with_opacity};
+use crate::layout::{effective_scale, frame_position, pointer_position, Frame, Insets};
+use crate::mapcal::Calibrator;
+use crate::marker::{pin, plus_with_outline};
+use crate::offsets::{
+    BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_OUTLINE_UNITS,
+    PAD_DEADZONE, PAD_MAX_DT_MS, PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S, PLUS_OUTLINE_UNITS,
+    PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
+};
+use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
+use crate::widescan::Tracking;
+
+pub const UNCALIBRATED_TEXT: &str = "coords: run mapcal";
+
+/// The visible-frame margins of the frame art in use.
+fn frame_insets(square: bool) -> Insets {
+    Insets::from_array(if square { SQUARE_INSETS } else { ROUND_INSETS })
+}
+
+/// Half the visible frame's extent in screen px: the radius of the ring
+/// (round art) or half the side of the square, measured from the frame
+/// centre. The smaller axis wins if the art is not square.
+fn visible_half_extent(frame: &Frame, insets: &Insets) -> f32 {
+    let w = frame.width_px() * (1.0 - insets.left_right) * 0.5;
+    let h = frame.height_px() * (1.0 - insets.top_bottom) * 0.5;
+    w.min(h).max(0.0)
+}
+
+/// Values from the last frame, kept for `coords debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Last {
+    pub map_pos: (f32, f32),
+    pub x: i32,
+    pub y: i32,
+    pub px: f32,
+    pub py: f32,
+    pub text_w: f32,
+    pub text_h: f32,
+    pub box_w: f32,
+    pub box_h: f32,
+}
+
+/// Pointer mode's idle fade: the overlay is hidden when the mode is entered
+/// until the mouse moves, shows at full strength while it keeps moving, and
+/// fades out once it has rested for [`POINTER_IDLE_MS`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerIdle {
+    /// Pointer mode was on last frame (the fields below are live).
+    pub armed: bool,
+    /// The pointer position last frame, to detect a move.
+    pub pos: (f32, f32),
+    /// When it last moved (None: not since the mode was entered).
+    pub moved_at: Option<u32>,
+    /// The alpha factor the element's colours currently carry (255 = the
+    /// configured colours as they are).
+    pub alpha: u8,
+}
+
+impl Default for PointerIdle {
+    fn default() -> Self {
+        PointerIdle {
+            armed: false,
+            pos: (0.0, 0.0),
+            moved_at: None,
+            alpha: 255,
+        }
+    }
+}
+
+/// The alpha factor for a pointer that last moved `idle` ms ago: full for
+/// the first [`POINTER_IDLE_MS`], then down to 0 over [`POINTER_FADE_MS`].
+pub fn idle_alpha(idle: u32) -> u8 {
+    if idle <= POINTER_IDLE_MS {
+        255
+    } else if idle >= POINTER_IDLE_MS + POINTER_FADE_MS {
+        0
+    } else {
+        (255 - (idle - POINTER_IDLE_MS) * 255 / POINTER_FADE_MS) as u8
+    }
+}
+
+/// An ARGB colour with its alpha scaled by `alpha / 255`.
+pub fn scale_alpha(c: u32, alpha: u8) -> u32 {
+    let a = (c >> 24) * alpha as u32 / 255;
+    (a << 24) | (c & 0x00ff_ffff)
+}
+
+/// The tracking marker's values from the last frame, for `track debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarkerLast {
+    /// The struct as read (None: feature off, not resolved, no game state).
+    pub tracking: Option<Tracking>,
+    /// The target in map px (None: not active, or no map record for it).
+    pub map: Option<(f32, f32)>,
+    /// Where the plus was drawn (screen px) and whether it was pinned to
+    /// the frame edge.
+    pub screen: (f32, f32),
+    pub pinned: bool,
+    pub drawn: bool,
+}
+
+/// The point-of-interest pass's values from the last frame, for `icons debug`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IconsLast {
+    /// The zone and submap asked for (None: feature off or no map yet).
+    pub map: Option<(u16, u32)>,
+    /// The game's table answered (client matched, game state present).
+    pub available: bool,
+    /// The plugin has a map record for this zone and submap.
+    pub record: bool,
+    /// Entries on this submap, and how many landed inside the clip.
+    pub candidates: u32,
+    pub drawn: u32,
+    /// How many of those used the client's own icon art.
+    pub art: u32,
+}
+
+#[derive(Debug)]
+pub struct Overlay {
+    pub coords: Coords,
+    pub track: Track,
+    pub icons: Icons,
+    /// The `<Full>` block (the opening zoom).
+    pub full_cfg: FullSettings,
+    /// The full-screen map's live state.
+    pub full: Full,
+    /// The close key's press was consumed: consume its release too.
+    pub key_held: bool,
+    /// `full keys`: print every key event Windower hands the plugin.
+    pub key_watch: bool,
+    /// `full pad`: print the gamepad buttons as they are pressed.
+    pub pad_watch: bool,
+    /// The gamepad's held mask last frame (presses are its rising edges).
+    pub pad_prev: u64,
+    /// When the sticks were last applied to the full map (None: not since
+    /// it opened), for frame timing.
+    pub stick_ms: Option<u32>,
+    pub marker: MarkerLast,
+    pub icons_last: IconsLast,
+    pub cal: Calibrator,
+    /// `coords hook on|off`: draw the element ourselves after the map (true)
+    /// or leave it to the engine's text pass (false, debugging aid).
+    pub hook_on: bool,
+    /// This frame: the game's map window is open (set by `map_gate`).
+    pub map_open: bool,
+    /// This frame: the overlay follows the pointer (map open + FollowOnMap).
+    pub pointer_mode: bool,
+    /// Pointer mode's hide-until-moved and idle fade.
+    pub idle: PointerIdle,
+    /// `coords mem <frames>`: frames until a delayed memory dump; 0 = off.
+    pub mem_delay: u32,
+    /// `coords watch`: diff the game's mapframe object every frame it exists.
+    pub watch: bool,
+    pub last: Last,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            coords: Coords::default(),
+            track: Track::default(),
+            icons: Icons::default(),
+            full_cfg: FullSettings::default(),
+            full: Full::default(),
+            key_held: false,
+            key_watch: false,
+            pad_watch: false,
+            pad_prev: 0,
+            stick_ms: None,
+            marker: MarkerLast::default(),
+            icons_last: IconsLast::default(),
+            cal: Calibrator::default(),
+            hook_on: true,
+            map_open: false,
+            pointer_mode: false,
+            idle: PointerIdle::default(),
+            mem_delay: 0,
+            watch: false,
+            last: Last::default(),
+        }
+    }
+}
+
+impl Overlay {
+    pub fn style(&self) -> Style {
+        Style {
+            font: self.coords.font_name().to_string(),
+            font_size: self.coords.font_size as f32,
+            text_color: self.coords.text_color,
+            bg_color: self.coords.bg_color,
+            bg_border: BG_BORDER_PX,
+        }
+    }
+
+    /// `FfxiDB::ApplySettings`: the square flag comes from the stock settings
+    /// tree (`Square`), and the overlay's appearance is pushed again (the
+    /// `<Coords>` values themselves arrived through the loader hook).
+    pub fn apply_settings(&mut self, host: &mut impl Host) {
+        let square = host.settings_get_bool("Square");
+        host.set_square_flag(square);
+        host.el_apply_style(&self.style());
+        self.idle.alpha = 255; // the style carries the colours unscaled
+    }
+
+    /// Pointer mode's alpha this frame: note a pointer move, and fade with
+    /// the time since the last one. Hidden (0) until the first move after
+    /// the mode was entered.
+    fn pointer_alpha(&mut self, host: &impl Host) -> u8 {
+        let now = host.now_ms();
+        let mouse = host.mouse();
+        if !self.idle.armed {
+            self.idle.armed = true;
+            self.idle.pos = mouse;
+            self.idle.moved_at = None;
+        } else if mouse != self.idle.pos {
+            self.idle.pos = mouse;
+            self.idle.moved_at = Some(now);
+        }
+        match self.idle.moved_at {
+            None => 0,
+            Some(t) => idle_alpha(now.wrapping_sub(t)),
+        }
+    }
+
+    /// Put the configured colours on the element at an alpha factor, only
+    /// when it changes (a colour change makes Hook.dll re-rasterize).
+    fn set_alpha(&mut self, host: &mut impl Host, alpha: u8) {
+        if alpha != self.idle.alpha {
+            self.idle.alpha = alpha;
+            host.el_set_colors(
+                scale_alpha(self.coords.text_color, alpha),
+                scale_alpha(self.coords.bg_color, alpha),
+            );
+        }
+    }
+
+    /// Tail of `RenderImpl`, every frame the minimap is drawn: the tracking
+    /// marker first (a quad over the map), the point-of-interest glyphs,
+    /// then the overlay text on top.
+    pub fn render(&mut self, host: &mut impl Host) {
+        if self.full.on {
+            // undo the marker shift `frame_bind` made for this frame
+            if let Some(v) = self.full.view {
+                host.set_view(&v);
+            }
+        }
+        if self.mem_delay > 0 {
+            self.mem_delay -= 1;
+            if self.mem_delay == 0 {
+                host.diagnostic(Diag::MemNow, &*self);
+            }
+        }
+        self.marker(host);
+        self.pois(host);
+        self.overlay(host);
+    }
+
+    /// Draw the game's points of interest on the current submap: one icon
+    /// per entry, placed the way the stock dots are and clipped like them
+    /// (inside the radius; Chebyshev for the square frame). The icon is the
+    /// client's own art (textured quads borrowed from its UI sprites, scaled
+    /// so the part's larger side is the configured size) or, when that is
+    /// unavailable or not wanted, the patch's glyph. Locked entries (the
+    /// game's own verdict) are dimmed or hidden; exits can be hidden.
+    pub fn pois(&mut self, host: &mut impl Host) {
+        self.icons_last = IconsLast::default();
+        if !self.icons.enabled || !host.map_loaded() {
+            return;
+        }
+        let Some((zone, submap)) = host.current_map() else {
+            return;
+        };
+        self.icons_last.map = Some((zone, submap));
+        let Some(list) = host.poi_visible(zone, submap) else {
+            return;
+        };
+        self.icons_last.available = true;
+        self.icons_last.candidates = list.len() as u32;
+        let Some(rec) = host.map_record(zone, submap) else {
+            return;
+        };
+        self.icons_last.record = true;
+        let mm = host.minimap();
+        let ppu = effective_scale(host.frame().ppu);
+        let half = self.icons.size as f32 * ppu;
+        let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
+        let square = host.square_flag();
+        // locked points blink like the game's: off for part of each period
+        let blink_off =
+            self.icons.blink && host.now_ms() % ICON_BLINK_PERIOD_MS >= ICON_BLINK_ON_MS;
+        let mut verts = Vec::new();
+        for (e, unlocked) in &list {
+            let kind = e.kind();
+            if kind.is_exit() && !self.icons.show_exits {
+                continue;
+            }
+            if !unlocked && (!self.icons.show_locked || blink_off) {
+                continue;
+            }
+            let Some(p) = mm.to_screen(e.map_px(&rec)) else {
+                continue;
+            };
+            let (dx, dy) = (p.0 - mm.center.0, p.1 - mm.center.1);
+            let dist = if square {
+                dx.abs().max(dy.abs())
+            } else {
+                (dx * dx + dy * dy).sqrt()
+            };
+            if !(dist <= mm.radius_px) {
+                continue;
+            }
+            self.icons_last.drawn += 1;
+            if self.icons.style == IconStyle::Game {
+                if let Some(art) = kind.icon().and_then(|i| host.icon_art(i)) {
+                    let (cx, cy) = art.center();
+                    let s = (2.0 * half) / art.width().max(art.height()).max(1.0);
+                    let diffuse = art_diffuse(*unlocked, self.icons.opacity);
+                    for q in art.quads.iter().filter(|q| q.texture != 0) {
+                        let v = |i: usize| TexVertex {
+                            x: p.0 + (q.corners[i].0 - cx) * s,
+                            y: p.1 + (q.corners[i].1 - cy) * s,
+                            color: diffuse,
+                            u: q.uv[i].0,
+                            v: q.uv[i].1,
+                        };
+                        // the game's strip order (0 1 2 3) as two triangles
+                        host.draw_textured(q.texture, &[v(0), v(1), v(2), v(2), v(1), v(3)]);
+                    }
+                    self.icons_last.art += 1;
+                    continue;
+                }
+            }
+            let c = with_opacity(
+                if *unlocked {
+                    color(kind)
+                } else {
+                    locked_color(color(kind))
+                },
+                self.icons.opacity,
+            );
+            verts.extend(glyph_with_outline(kind, p, half, outline, c));
+        }
+        if !verts.is_empty() {
+            host.draw_triangles(&verts);
+        }
+    }
+
+    /// Draw the wide-scan tracking marker: a plus over the tracked target's
+    /// map position, placed the way the stock dots are, and pinned to the
+    /// frame edge in the target's direction when it is outside the view.
+    pub fn marker(&mut self, host: &mut impl Host) {
+        self.marker = MarkerLast::default();
+        if !self.track.enabled {
+            return;
+        }
+        let Some(t) = host.widescan_tracking() else {
+            return;
+        };
+        self.marker.tracking = Some(t);
+        if !t.active() {
+            return;
+        }
+        let Some(map) = host.map_pos_of_world(t.world()) else {
+            return;
+        };
+        self.marker.map = Some(map);
+        let mm = host.minimap();
+        let Some(target) = mm.to_screen(map) else {
+            return;
+        };
+        // sizes in minimap units, like the stock dots (ppu = Scale * uiscale)
+        let frame = host.frame();
+        let ppu = effective_scale(frame.ppu);
+        let half = self.track.size as f32 * ppu;
+        let thick = (half * PLUS_THICK_RATIO).max(1.0);
+        let outline = (PLUS_OUTLINE_UNITS * ppu).max(1.0);
+        // Out of view: the plus is centred on the middle of the frame's
+        // navy line. The insets give the line's outer edge (the quad inset by
+        // the art's margins); the line is 5 texels thick, so its middle is
+        // half that inside. All of it is screen px scaled with the quad, so
+        // it follows Scale and UI scale; the plus's own size does not enter.
+        // (`mm.radius_px`, the dot clip, lies a few px inside the line.)
+        let square = host.square_flag();
+        let outer = visible_half_extent(&frame, &frame_insets(square));
+        let line_half = frame.width_px().min(frame.height_px()) * FRAME_LINE_HALF;
+        let limit = (outer - line_half).max(0.0);
+        let (pos, pinned) = pin(mm.center, target, limit, square);
+        self.marker.screen = pos;
+        self.marker.pinned = pinned;
+        host.draw_triangles(&plus_with_outline(
+            pos,
+            half,
+            thick,
+            outline,
+            self.track.color,
+        ));
+        self.marker.drawn = true;
+    }
+
+    /// `RenderImpl`'s "map loaded" check. Returns true when the whole minimap
+    /// draw is to be skipped this frame (game map open and HideOnMap); the
+    /// overlay is drawn from here in that case, since RenderImpl's tail will
+    /// not run.
+    pub fn map_gate(&mut self, host: &mut impl Host) -> bool {
+        if self.watch {
+            host.diagnostic(Diag::WatchTick, &*self);
+        }
+        self.pad_tick(host);
+        if self.full.on {
+            self.stick_tick(host);
+            self.apply_full(host);
+        }
+        self.map_open = false;
+        if self.coords.hide_on_map || self.coords.follow_on_map {
+            self.map_open = host.map_window_open();
+        }
+        if !(self.map_open && self.coords.hide_on_map) {
+            return false;
+        }
+        if !host.map_loaded() {
+            return true; // nothing to draw at all (stock would skip too)
+        }
+        self.overlay(host);
+        true
+    }
+
+    // --- the full-screen map -----------------------------------------------
+
+    /// Once a frame: the gamepad's new presses close the full map on its
+    /// cancel button (and are printed while `full pad` is on). The game
+    /// has already acted on the press by now, so it is not blocked.
+    fn pad_tick(&mut self, host: &mut impl Host) {
+        if !self.full.on && !self.pad_watch {
+            self.pad_prev = 0;
+            return;
+        }
+        let Some(held) = host.pad_held() else {
+            self.pad_prev = 0;
+            return;
+        };
+        let pressed = held & !self.pad_prev;
+        self.pad_prev = held;
+        if pressed == 0 {
+            return;
+        }
+        if self.pad_watch {
+            let b: Vec<String> = crate::pad::bits(pressed)
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            host.print(&format!(
+                "  pad pressed: button {} (held mask {held:#x})",
+                b.join(", ")
+            ));
+        }
+        let cancel = self.full_cfg.cancel_button;
+        if self.full.on && cancel < 64 && pressed & (1u64 << cancel) != 0 {
+            self.set_full(host, false);
+        }
+    }
+
+    /// Once a frame with the full map on: the left stick pans it and the
+    /// right stick's vertical axis zooms it about the screen centre, both
+    /// scaled by the time since the last frame (like the game's own map).
+    fn stick_tick(&mut self, host: &mut impl Host) {
+        let now = host.now_ms();
+        let dt = match self.stick_ms {
+            Some(t) => now.wrapping_sub(t).min(PAD_MAX_DT_MS),
+            None => 0,
+        };
+        self.stick_ms = Some(now);
+        let Some(s) = host.pad_sticks() else {
+            return;
+        };
+        let (lx, ly) = full::stick((s[0], s[1]), PAD_DEADZONE);
+        let (_, ry) = full::stick((s[2], s[3]), PAD_DEADZONE);
+        if dt == 0 || (lx == 0.0 && ly == 0.0 && ry == 0.0) {
+            return;
+        }
+        let secs = dt as f32 / 1000.0;
+        if lx != 0.0 || ly != 0.0 {
+            // the view moves the way the stick points: up shows more of the
+            // north, so the pan (view centre from the player, map px) goes up
+            let z = self.full.zoom.max(full::MIN_ZOOM);
+            self.full.pan.0 += lx * PAD_PAN_PX_PER_S * secs / z;
+            self.full.pan.1 -= ly * PAD_PAN_PX_PER_S * secs / z;
+        }
+        if ry != 0.0 {
+            let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
+            self.full.zoom_about(PAD_ZOOM_PER_S.powf(ry * secs), at);
+        }
+    }
+
+    /// Rewrite the stock view for this frame: the map quad covers the
+    /// screen, centred, at the session zoom; the square flag makes the dot
+    /// clip a square (the whole quad).
+    fn apply_full(&mut self, host: &mut impl Host) {
+        let Some(screen) = host.screen_size() else {
+            return;
+        };
+        let ppu = self.full.saved.map_or(host.read_view().ppu, |(v, _)| v.ppu);
+        // the setting's opacity, or (`minimap`) the live byte, left as is
+        let opacity = match self.full_cfg.opacity {
+            Some(pct) => full::opacity_byte(pct),
+            None => host.read_view().opacity,
+        };
+        if let Some(v) = full::geometry(screen, ppu, self.full.zoom, opacity) {
+            host.set_view(&v);
+            host.set_square_flag(true);
+            self.full.view = Some(v);
+        }
+    }
+
+    /// The opening zoom: the `<Full>` setting as a percentage of the fit
+    /// (0 = fit), or 0 for "fit" when the screen size is unknown.
+    fn opening_zoom(&self, screen: Option<(f32, f32)>) -> f32 {
+        match (self.full_cfg.zoom, screen) {
+            (0, _) | (_, None) => 0.0,
+            (pct, Some(s)) => full::fit_zoom(s) * pct as f32 / 100.0,
+        }
+    }
+
+    /// The opening zoom for the current screen (0 = fit), for the command.
+    pub fn opening_zoom_pub(&self, host: &impl Host) -> f32 {
+        self.opening_zoom(host.screen_size())
+    }
+
+    /// `//ffxidb full on`: save the stock view, take the screen.
+    pub fn full_enter(&mut self, host: &mut impl Host) {
+        if self.full.on {
+            return;
+        }
+        let stock = host.read_view();
+        let square = host.square_flag();
+        let screen = host.screen_size();
+        let zoom = self.opening_zoom(screen);
+        let player = host.player_map_pos();
+        self.full.enter(stock, square, screen, zoom, player);
+        self.apply_full(host);
+        // buttons already down (the one that opened the map, say) are not presses
+        self.pad_prev = host.pad_held().unwrap_or(0);
+        self.stick_ms = None;
+        host.pad_capture(true);
+    }
+
+    /// `//ffxidb full off` (and unload): put the stock view back. The
+    /// opacity goes back to what was saved at entry only when the full map
+    /// had its own; following the minimap, the byte was never ours to
+    /// restore (a `//ffxidb opacity` given meanwhile must stick).
+    pub fn full_exit(&mut self, host: &mut impl Host) {
+        if let Some((mut v, square)) = self.full.exit() {
+            if self.full_cfg.opacity.is_none() {
+                v.opacity = host.read_view().opacity;
+            }
+            host.set_view(&v);
+            host.set_square_flag(square);
+            host.pad_capture(false);
+        }
+        self.stick_ms = None;
+    }
+
+    /// The frame-texture bind, which RenderImpl does after the map, the
+    /// dots and the frame quad's vertices but before the player marker: the
+    /// marker is placed at the frame's centre (from `+0x00`/`+0x04`), so
+    /// with the full map panned the origin is moved by minus the pan in
+    /// screen px, which puts the marker on the player. `render` undoes it.
+    pub fn frame_bind(&mut self, host: &mut impl Host, which: u32) {
+        if which != crate::api::TEX_FRAME || !self.full.on || self.full.pan == (0.0, 0.0) {
+            return;
+        }
+        let mm = host.minimap();
+        if !(mm.u_per_screen_px > 0.0) {
+            return;
+        }
+        let z = mm.u_per_map_px / mm.u_per_screen_px;
+        host.offset_frame_origin(-self.full.pan.0 * z, -self.full.pan.1 * z);
+    }
+
+    /// The `pan` hook: RenderImpl has just stored the player's texture
+    /// position as the view centre; move it by the pan.
+    pub fn pan(&mut self, host: &mut impl Host) {
+        if !self.full.on {
+            return;
+        }
+        let u = host.minimap().u_per_map_px;
+        host.shift_center_uv(self.full.pan.0 * u, self.full.pan.1 * u);
+    }
+
+    /// The `mouse` hook: own the mouse while the full map is on. A consumed
+    /// event still records the pointer (the stock handler would have), so
+    /// hover labels and pointer coordinates keep working.
+    pub fn mouse(
+        &mut self,
+        host: &mut impl Host,
+        kind: u32,
+        delta: i32,
+        flag: u32,
+        pos: (f32, f32),
+    ) -> bool {
+        if !self.full.on {
+            return false;
+        }
+        let consumed = self.full.mouse(kind, delta, flag, pos);
+        if consumed {
+            host.set_mouse(pos.0, pos.1);
+        }
+        consumed
+    }
+
+    /// The `key` hook (the plugin's OnKey virtual): while the full map is
+    /// on, its close key shuts it and is blocked from the game, press and
+    /// release both. Everything else passes through.
+    ///
+    /// `flags` and `blocked` are `unsigned char` arguments: Hook.dll stores
+    /// each as one byte in a stack slot and pushes the whole dword, so the
+    /// upper 24 bits are whatever the slot held before. Only the low byte
+    /// means anything.
+    pub fn key(&mut self, host: &mut impl Host, key: u32, flags: u32, blocked: u32) -> bool {
+        use crate::offsets::windower::KEY_PRESSED;
+        let flags = flags & 0xff;
+        let blocked = blocked & 0xff;
+        let pressed = flags & KEY_PRESSED != 0;
+        if self.key_watch {
+            host.print(&format!(
+                "  key {key:#04x} {} flags {flags:#04x}{}",
+                if pressed { "down" } else { "up" },
+                if blocked != 0 { " (blocked)" } else { "" }
+            ));
+        }
+        let close = self.full_cfg.close_key;
+        if close == 0 || key != close {
+            return false;
+        }
+        if pressed {
+            if !self.full.on || blocked != 0 {
+                return false;
+            }
+            self.set_full(host, false);
+            self.key_held = true;
+            true
+        } else {
+            std::mem::take(&mut self.key_held)
+        }
+    }
+
+    /// Compute, format, place and draw the overlay, or hide it.
+    pub fn overlay(&mut self, host: &mut impl Host) {
+        self.pointer_mode = (self.map_open && self.coords.follow_on_map) || self.full.on;
+        if !self.coords.enabled {
+            if host.element_exists() {
+                host.el_set_visible(false);
+            }
+            return;
+        }
+        if !host.element_exists() {
+            return;
+        }
+
+        // the player's map-space position, exactly as the stock dot placement
+        // computes it (zero when there is no player entity yet)
+        self.last.map_pos = host.player_map_pos().unwrap_or((0.0, 0.0));
+
+        // following the pointer: hidden until it moves, faded out once it
+        // has rested; on the frame, always at full strength
+        let alpha = if self.pointer_mode {
+            self.pointer_alpha(host)
+        } else {
+            self.idle.armed = false;
+            255
+        };
+        if alpha == 0 {
+            host.el_set_visible(false);
+            return;
+        }
+        self.set_alpha(host, alpha);
+
+        let text = if self.full.on {
+            // the full-screen map: the pointer through the minimap's own
+            // view (the centre already carries the pan)
+            match host.minimap().to_map(host.mouse()) {
+                Some((x, y)) => {
+                    self.last.x = x.floor() as i32;
+                    self.last.y = y.floor() as i32;
+                    format_coords(self.last.x, self.last.y)
+                }
+                None => {
+                    host.el_set_visible(false);
+                    return;
+                }
+            }
+        } else if self.pointer_mode {
+            // the game's live pan/zoom first; the user-calibrated rect only
+            // when the view cannot be read
+            let mouse = host.mouse();
+            let live = host.map_view();
+            let px = match live {
+                Some(view) => {
+                    let scale = host.ui_scale();
+                    match map_px_from_view(mouse, &view, scale) {
+                        Some(p) => Some(p),
+                        None => {
+                            // pointer outside the image: show nothing
+                            host.el_set_visible(false);
+                            return;
+                        }
+                    }
+                }
+                None => map_px_from_screen(mouse, &self.coords.map_rect),
+            };
+            match px {
+                Some((x, y)) => {
+                    self.last.x = x;
+                    self.last.y = y;
+                    format_coords(x, y)
+                }
+                None => UNCALIBRATED_TEXT.to_string(),
+            }
+        } else {
+            self.last.x = self.last.map_pos.0 as i32; // truncate, like the client
+            self.last.y = self.last.map_pos.1 as i32;
+            format_coords(self.last.x, self.last.y)
+        };
+
+        host.el_set_visible(true);
+        host.el_set_text(&text);
+        host.el_update(); // rasterize now so the sizes below are current
+        let (w, h) = host.el_get_size();
+        let (ew, eh) = host.el_get_extents();
+        self.last.text_w = w;
+        self.last.text_h = h;
+        self.last.box_w = ew;
+        self.last.box_h = eh;
+
+        let scale = host.ui_scale();
+        let (px, py) = if self.pointer_mode {
+            pointer_position(host.mouse(), scale, ew, POINTER_GAP_PX)
+        } else {
+            frame_position(
+                &host.frame(),
+                &frame_insets(host.square_flag()),
+                scale,
+                ew,
+                eh,
+                self.coords.halign,
+                self.coords.x,
+                self.coords.valign,
+                self.coords.y,
+            )
+        };
+        self.last.px = px;
+        self.last.py = py;
+        host.el_set_location(px, py);
+
+        if host.el_can_draw() && self.hook_on {
+            host.el_update(); // vertices for the new location
+            host.el_draw();
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::layout::Frame;
+
+    /// A scripted world (x, z, y) -> map px transform.
+    pub type WorldToMap = fn([f32; 3]) -> Option<(f32, f32)>;
+
+    /// A recording Host with a scripted game state.
+    #[derive(Debug, Default)]
+    pub struct MockHost {
+        pub square: bool,
+        pub art_ready: bool,
+        pub frame: Option<Frame>,
+        pub view: crate::full::View,
+        pub screen: Option<(f32, f32)>,
+        pub center_shifts: Vec<(f32, f32)>,
+        pub origin_shifts: Vec<(f32, f32)>,
+        pub mouse_set: Vec<(f32, f32)>,
+        pub ui_scale: f32,
+        pub mouse: (f32, f32),
+        pub now_ms: u32,
+        pub map_loaded: bool,
+        pub player_pos: Option<(f32, f32)>,
+        pub bools: std::collections::HashMap<String, bool>,
+        pub saves: u32,
+        pub printed: Vec<String>,
+        pub element: bool,
+        pub text: Option<String>,
+        pub visible: Option<bool>,
+        pub updates: u32,
+        pub size: (f32, f32),
+        pub extents: (f32, f32),
+        pub location: Option<(f32, f32)>,
+        pub can_draw: bool,
+        pub draws: u32,
+        pub styles: Vec<Style>,
+        /// (text, background) colours set apart from the style
+        pub colors: Vec<(u32, u32)>,
+        pub map_window_open: bool,
+        pub map_window_queries: u32,
+        pub map_view: Option<crate::menu::MapView>,
+        pub diags: Vec<Diag>,
+        pub tracking: Option<Tracking>,
+        pub current_map: Option<(u16, u32)>,
+        pub map_record: Option<crate::poi::MapRecord>,
+        /// the game's points of interest with their availability
+        pub poi: Option<Vec<(crate::poi::Entry, bool)>>,
+        pub poi_queries: Vec<(u16, u32)>,
+        pub pad: Option<u64>,
+        pub sticks: Option<[f32; 4]>,
+        /// every `pad_capture` call
+        pub captures: Vec<bool>,
+        /// the client's icon art by icon id
+        pub icon_art: std::collections::HashMap<u8, crate::sprites::IconArt>,
+        pub textured: Vec<(u32, Vec<TexVertex>)>,
+        pub minimap: Option<crate::marker::Minimap>,
+        /// world (x, z, y) -> map px, as the stock transform would answer
+        pub world_to_map: Option<WorldToMap>,
+        pub triangles: Vec<Vec<crate::marker::ColorVertex>>,
+    }
+
+    impl MockHost {
+        pub fn typical() -> MockHost {
+            MockHost {
+                frame: Some(Frame {
+                    left: 100.0,
+                    top: 200.0,
+                    ppu: 1.0,
+                    w_units: 248.0,
+                    h_units: 248.0,
+                }),
+                ui_scale: 1.0,
+                map_loaded: true,
+                player_pos: Some((300.6, 180.2)),
+                element: true,
+                size: (50.0, 12.0),
+                extents: (58.0, 20.0),
+                can_draw: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    impl Host for MockHost {
+        fn square_flag(&self) -> bool {
+            self.square
+        }
+        fn set_square_flag(&mut self, on: bool) {
+            self.square = on;
+        }
+        fn square_art_ready(&self) -> bool {
+            self.art_ready
+        }
+        fn frame(&self) -> Frame {
+            self.frame.expect("frame")
+        }
+        fn read_view(&self) -> crate::full::View {
+            self.view
+        }
+        fn set_view(&mut self, v: &crate::full::View) {
+            self.view = *v;
+        }
+        fn shift_center_uv(&mut self, du: f32, dv: f32) {
+            self.center_shifts.push((du, dv));
+        }
+        fn offset_frame_origin(&mut self, dx: f32, dy: f32) {
+            self.origin_shifts.push((dx, dy));
+            self.view.left += dx;
+            self.view.top += dy;
+        }
+        fn screen_size(&self) -> Option<(f32, f32)> {
+            self.screen
+        }
+        fn set_mouse(&mut self, x: f32, y: f32) {
+            self.mouse = (x, y);
+            self.mouse_set.push((x, y));
+        }
+        fn ui_scale(&self) -> f32 {
+            self.ui_scale
+        }
+        fn mouse(&self) -> (f32, f32) {
+            self.mouse
+        }
+        fn now_ms(&self) -> u32 {
+            self.now_ms
+        }
+        fn map_loaded(&self) -> bool {
+            self.map_loaded
+        }
+        fn player_map_pos(&self) -> Option<(f32, f32)> {
+            self.player_pos
+        }
+        fn map_pos_of_world(&self, world: [f32; 3]) -> Option<(f32, f32)> {
+            self.world_to_map.and_then(|f| f(world))
+        }
+        fn minimap(&self) -> crate::marker::Minimap {
+            self.minimap.expect("minimap")
+        }
+        fn current_map(&self) -> Option<(u16, u32)> {
+            self.current_map
+        }
+        fn map_record(&self, _zone: u16, _submap: u32) -> Option<crate::poi::MapRecord> {
+            self.map_record
+        }
+        fn poi_visible(
+            &mut self,
+            zone: u16,
+            submap: u32,
+        ) -> Option<Vec<(crate::poi::Entry, bool)>> {
+            self.poi_queries.push((zone, submap));
+            self.poi.clone()
+        }
+        fn draw_triangles(&mut self, verts: &[crate::marker::ColorVertex]) {
+            self.triangles.push(verts.to_vec());
+        }
+        fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]) {
+            self.textured.push((texture, verts.to_vec()));
+        }
+        fn icon_art(&mut self, icon: u8) -> Option<crate::sprites::IconArt> {
+            self.icon_art.get(&icon).cloned()
+        }
+        fn widescan_tracking(&mut self) -> Option<Tracking> {
+            self.tracking
+        }
+        fn pad_held(&mut self) -> Option<u64> {
+            self.pad
+        }
+        fn pad_sticks(&mut self) -> Option<[f32; 4]> {
+            self.sticks
+        }
+        fn pad_capture(&mut self, on: bool) {
+            self.captures.push(on);
+        }
+        fn settings_get_bool(&self, key: &str) -> bool {
+            *self.bools.get(key).unwrap_or(&false)
+        }
+        fn settings_set_bool(&mut self, key: &str, value: bool) {
+            self.bools.insert(key.to_string(), value);
+        }
+        fn save_settings(&mut self) {
+            self.saves += 1;
+        }
+        fn print(&mut self, line: &str) {
+            self.printed.push(line.to_string());
+        }
+        fn element_exists(&self) -> bool {
+            self.element
+        }
+        fn el_set_text(&mut self, text: &str) {
+            self.text = Some(text.to_string());
+        }
+        fn el_set_visible(&mut self, on: bool) {
+            self.visible = Some(on);
+        }
+        fn el_update(&mut self) {
+            self.updates += 1;
+        }
+        fn el_get_size(&self) -> (f32, f32) {
+            self.size
+        }
+        fn el_get_extents(&self) -> (f32, f32) {
+            self.extents
+        }
+        fn el_set_location(&mut self, x: f32, y: f32) {
+            self.location = Some((x, y));
+        }
+        fn el_can_draw(&self) -> bool {
+            self.can_draw
+        }
+        fn el_draw(&mut self) {
+            self.draws += 1;
+        }
+        fn el_set_colors(&mut self, text: u32, bg: u32) {
+            self.colors.push((text, bg));
+        }
+        fn el_apply_style(&mut self, style: &Style) {
+            self.styles.push(style.clone());
+        }
+        fn map_window_open(&mut self) -> bool {
+            self.map_window_queries += 1;
+            self.map_window_open
+        }
+        fn map_view(&mut self) -> Option<crate::menu::MapView> {
+            self.map_view
+        }
+        fn diagnostic(&mut self, what: Diag, _overlay: &Overlay) {
+            self.diags.push(what);
+        }
+    }
+
+    fn enabled() -> Overlay {
+        let mut o = Overlay::default();
+        o.coords.enabled = true;
+        o
+    }
+
+    /// Pointer mode hides the overlay until the mouse moves: run one frame
+    /// with the pointer somewhere else so the next frame counts as a move.
+    pub fn wake(o: &mut Overlay, h: &mut MockHost) {
+        let m = h.mouse;
+        h.mouse = (m.0 + 1.0, m.1 + 1.0);
+        o.overlay(h);
+        h.mouse = m;
+    }
+
+    #[test]
+    fn disabled_overlay_only_hides_the_element() {
+        let mut o = Overlay::default();
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.text, None);
+        assert_eq!(h.draws, 0);
+        // and with no element at all, nothing is touched
+        let mut h2 = MockHost {
+            element: false,
+            ..MockHost::typical()
+        };
+        o.render(&mut h2);
+        assert_eq!(h2.visible, None);
+    }
+
+    #[test]
+    fn enabled_overlay_formats_the_player_position_and_anchors_to_the_frame() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.text.as_deref(),
+            Some("(300, 180) I-6"),
+            "truncated, not rounded"
+        );
+        // bottom/center against the visible ring frame (19 px margins)
+        let (px, py) = h.location.unwrap();
+        assert!((py - (200.0 + 19.0 + 210.0 - 20.0)).abs() < 1e-3, "py {py}");
+        assert!(
+            (px - (100.0 + 19.0 + (210.0 - 58.0) / 2.0)).abs() < 1e-3,
+            "px {px}"
+        );
+        // rasterize, then rebuild vertices and draw on top
+        assert_eq!(h.updates, 2);
+        assert_eq!(h.draws, 1);
+        assert_eq!(o.last.box_w, 58.0);
+        assert_eq!(o.last.map_pos, (300.6, 180.2));
+    }
+
+    #[test]
+    fn hook_off_or_unresolved_leaves_drawing_to_the_engine() {
+        let mut o = enabled();
+        o.hook_on = false;
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        assert_eq!(h.updates, 1);
+        assert_eq!(h.draws, 0);
+        let mut o2 = enabled();
+        let mut h2 = MockHost {
+            can_draw: false,
+            ..MockHost::typical()
+        };
+        o2.render(&mut h2);
+        assert_eq!(h2.draws, 0);
+        assert!(h2.location.is_some(), "still placed");
+    }
+
+    #[test]
+    fn uiscale_is_applied_to_the_location() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.ui_scale = 2.5;
+        h.frame = Some(Frame {
+            left: 3400.0,
+            top: 1500.0,
+            ppu: 2.5,
+            w_units: 248.0,
+            h_units: 248.0,
+        });
+        o.render(&mut h);
+        let (px, py) = h.location.unwrap();
+        // Hook.dll multiplies by 2.5: the result must land inside the quad
+        assert!(px * 2.5 >= 3400.0 && px * 2.5 <= 3400.0 + 620.0, "px {px}");
+        assert!(py * 2.5 >= 1500.0 && py * 2.5 <= 1500.0 + 620.0, "py {py}");
+    }
+
+    #[test]
+    fn square_mode_uses_the_square_insets() {
+        let mut round = enabled();
+        let mut hr = MockHost::typical();
+        round.render(&mut hr);
+        let mut square = enabled();
+        let mut hs = MockHost {
+            square: true,
+            ..MockHost::typical()
+        };
+        square.render(&mut hs);
+        // The generated square art is symmetric like the ring, so its insets
+        // match the ring's (to the six decimals square_insets.txt holds) and
+        // the box lands in the same place; art with other margins moves it.
+        let same = SQUARE_INSETS
+            .iter()
+            .zip(ROUND_INSETS.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-5);
+        if same {
+            assert_eq!(hr.location, hs.location);
+        } else {
+            assert_ne!(hr.location, hs.location);
+        }
+    }
+
+    #[test]
+    fn no_player_entity_reads_as_origin() {
+        let mut o = enabled();
+        let mut h = MockHost {
+            player_pos: None,
+            ..MockHost::typical()
+        };
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(0, 0) A-1"));
+    }
+
+    #[test]
+    fn pointer_mode_needs_the_map_open_and_follow() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.mouse = (700.0, 400.0);
+        o.coords.hide_on_map = false; // keep the minimap, just follow
+        assert!(!o.map_gate(&mut h), "HideOnMap off: minimap is drawn");
+        assert!(o.map_open);
+        wake(&mut o, &mut h);
+        o.render(&mut h);
+        assert!(o.pointer_mode);
+        assert_eq!(h.text.as_deref(), Some(UNCALIBRATED_TEXT));
+        // centred 20 px under the pointer
+        let (px, py) = h.location.unwrap();
+        assert_eq!(px, (700.0 - 29.0 + 0.5f32).round());
+        assert_eq!(py, 420.0);
+
+        // calibrated: the map pixel under the pointer
+        o.coords.map_rect = crate::settings::MapRect {
+            x: 100,
+            y: 50,
+            w: 1024,
+            h: 1024,
+        };
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(300, 175) I-5"));
+
+        // follow off: back to the frame even with the map open
+        o.coords.follow_on_map = false;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(!o.pointer_mode);
+        assert_eq!(h.text.as_deref(), Some("(300, 180) I-6"));
+    }
+
+    #[test]
+    fn pointer_mode_prefers_the_live_view_over_the_rect() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.ui_scale = 2.5;
+        o.coords.hide_on_map = false;
+        // a stale rect that would give a different answer
+        o.coords.map_rect = crate::settings::MapRect {
+            x: 100,
+            y: 50,
+            w: 1024,
+            h: 1024,
+        };
+        h.map_view = Some(crate::menu::MapView {
+            pan: (-239.0, -157.5),
+            base: (-239.0, -256.0),
+            zoom: 3.0,
+            ui_size: (1536.0, 864.0),
+        });
+        // two cells right of the left edge, in the first visible row
+        h.mouse = (480.0, 0.0);
+        o.map_gate(&mut h);
+        wake(&mut o, &mut h);
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(64, 98) B-3"));
+        // pointer right of the image: nothing is shown
+        h.mouse = (3840.0, 0.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        // view unreadable: the rect is the fallback
+        h.map_view = None;
+        h.mouse = (700.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.text.as_deref(), Some("(300, 175) I-5"));
+    }
+
+    #[test]
+    fn map_gate_hides_the_minimap_and_draws_the_overlay_itself() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        assert!(o.map_gate(&mut h), "HideOnMap: skip the minimap draw");
+        assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "hidden until the pointer moves");
+        assert_eq!(h.draws, 0);
+        h.mouse = (700.0, 400.0);
+        assert!(o.map_gate(&mut h));
+        assert_eq!(
+            h.text.as_deref(),
+            Some(UNCALIBRATED_TEXT),
+            "overlay drawn from the gate"
+        );
+        assert_eq!(h.draws, 1);
+        // map closed: normal frame
+        h.map_window_open = false;
+        assert!(!o.map_gate(&mut h));
+        assert!(!o.map_open);
+    }
+
+    #[test]
+    fn map_gate_without_a_loaded_map_skips_everything() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.map_loaded = false;
+        assert!(o.map_gate(&mut h));
+        assert_eq!(h.text, None);
+    }
+
+    #[test]
+    fn map_gate_does_not_query_the_game_when_neither_setting_needs_it() {
+        let mut o = enabled();
+        o.coords.hide_on_map = false;
+        o.coords.follow_on_map = false;
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.map_window_queries, 0);
+    }
+
+    #[test]
+    fn apply_settings_reads_square_and_restyles() {
+        let mut o = Overlay::default();
+        o.coords.font_size = 16;
+        let mut h = MockHost::typical();
+        h.bools.insert("Square".into(), true);
+        o.apply_settings(&mut h);
+        assert!(h.square);
+        assert_eq!(h.styles.len(), 1);
+        assert_eq!(h.styles[0].font_size, 16.0);
+        assert_eq!(h.styles[0].font, "Consolas");
+        assert_eq!(h.styles[0].bg_border, 4.0);
+    }
+
+    /// The stock transform for a 512 px map at scale 1: map x = world y / 5
+    /// + 256, map y = 256 - world x / 5 (offsets chosen for the test).
+    fn fake_transform(w: [f32; 3]) -> Option<(f32, f32)> {
+        if w[1] > 1000.0 {
+            return None; // "no map record" (another floor)
+        }
+        Some((w[2] / 5.0 + 256.0, 256.0 - w[0] / 5.0))
+    }
+
+    /// Minimap centred at (500, 400), 2 screen px per map px, dot clip
+    /// radius 100 px, player at map (300, 180). The mock frame is a 248 px
+    /// quad, so the ring's solid outer edge is 105 px from the centre and
+    /// the plus pins on the middle of the 5 px ring, 102.5 px out.
+    fn with_marker() -> (Overlay, MockHost) {
+        let mut o = Overlay::default();
+        o.track.enabled = true;
+        let mut h = MockHost::typical();
+        h.world_to_map = Some(fake_transform);
+        h.minimap = Some(crate::marker::Minimap {
+            center: (500.0, 400.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (300.0 / 512.0, 180.0 / 512.0),
+            radius_px: 100.0,
+        });
+        h.tracking = Some(Tracking {
+            status: 1,
+            x: 0.0,
+            z: 0.0,
+            y: 0.0,
+            index: 0x123,
+            level: 50,
+        });
+        (o, h)
+    }
+
+    fn bbox(v: &[crate::marker::ColorVertex]) -> (f32, f32, f32, f32) {
+        v.iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)),
+        )
+    }
+
+    #[test]
+    fn marker_is_drawn_at_the_target_when_in_view() {
+        let (mut o, mut h) = with_marker();
+        // world (x=350, y=270) -> map (310, 186) -> screen (520, 412)
+        h.tracking.as_mut().unwrap().x = 350.0;
+        h.tracking.as_mut().unwrap().y = 270.0;
+        o.render(&mut h);
+        assert!(o.marker.drawn);
+        assert!(!o.marker.pinned);
+        assert_eq!(o.marker.map, Some((310.0, 186.0)));
+        assert_eq!(o.marker.screen, (520.0, 412.0));
+        assert_eq!(h.triangles.len(), 1);
+        let v = &h.triangles[0];
+        assert_eq!(v.len(), 36);
+        // size 8 units at ppu 1: outline plus spans 9 each way
+        assert_eq!(bbox(v), (511.0, 403.0, 529.0, 421.0));
+        assert_eq!(v[18].color, 0xffff_2020);
+        assert_eq!(v[0].color, 0xff00_0000);
+        // the overlay text is still handled after the marker
+        assert_eq!(h.visible, Some(false), "coords disabled: element hidden");
+    }
+
+    #[test]
+    fn marker_is_pinned_to_the_frame_edge_in_the_right_direction() {
+        let (mut o, mut h) = with_marker();
+        // far to the east: map (1310, 180) -> screen x = 500 + 2020
+        h.tracking.as_mut().unwrap().y = 5270.0; // (5270/5 + 256) = 1310
+        h.tracking.as_mut().unwrap().x = 380.0; // 256 - 76 = 180
+        o.render(&mut h);
+        assert!(o.marker.drawn && o.marker.pinned);
+        // centred on the ring: the 248 px quad inset by the round art's
+        // margins is 210 px across, so the ring's solid outer edge is 105 px
+        // from the centre; the line is 5 px thick on this quad, so the
+        // plus's centre goes 102.5 px out, whatever its size (the dot clip
+        // circle at 100 px does not enter)
+        let ring = 248.0 * (1.0 - ROUND_INSETS[3]) * 0.5;
+        assert!((ring - 105.0).abs() < 1e-3, "{ring}");
+        let (x, y) = o.marker.screen;
+        assert!(
+            (x - 602.5).abs() < 1e-3 && (y - 400.0).abs() < 1e-3,
+            "{x} {y}"
+        );
+        // square frame: Chebyshev pinning onto the middle of the square
+        // art's line
+        let side = 248.0 * (1.0 - SQUARE_INSETS[3]) * 0.5 - 2.5;
+        h.square = true;
+        o.render(&mut h);
+        let (x, y) = o.marker.screen;
+        assert!(
+            (x - (500.0 + side)).abs() < 1e-3 && (y - 400.0).abs() < 1e-3,
+            "{x} {y}"
+        );
+        // and reaches the corner on a diagonal
+        h.tracking.as_mut().unwrap().x = -4670.0; // map y = 256 + 934 = 1190 -> +2020 px
+        o.render(&mut h);
+        assert!(o.marker.pinned);
+        let (x, y) = o.marker.screen;
+        assert!(
+            (x - (500.0 + side)).abs() < 1e-3 && (y - (400.0 + side)).abs() < 1e-3,
+            "{x} {y}"
+        );
+        h.square = false;
+        o.render(&mut h);
+        let (x, y) = o.marker.screen;
+        let d = ((x - 500.0).powi(2) + (y - 400.0).powi(2)).sqrt();
+        assert!((d - 102.5).abs() < 1e-2, "on the ring: {d}");
+    }
+
+    #[test]
+    fn marker_sizes_scale_with_the_pixels_per_unit() {
+        let (mut o, mut h) = with_marker();
+        h.frame.as_mut().unwrap().ppu = 2.5;
+        o.track.size = 10;
+        h.tracking.as_mut().unwrap().x = 380.0; // map y 180 -> centre
+        h.tracking.as_mut().unwrap().y = 220.0; // map x 300 -> centre
+        o.render(&mut h);
+        assert_eq!(o.marker.screen, (500.0, 400.0));
+        // half 25 px + outline 2.5 px
+        assert_eq!(bbox(&h.triangles[0]), (472.5, 372.5, 527.5, 427.5));
+    }
+
+    #[test]
+    fn marker_needs_the_feature_an_active_track_and_a_map_record() {
+        let (mut o, mut h) = with_marker();
+        o.track.enabled = false;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.marker, MarkerLast::default());
+        o.track.enabled = true;
+        // nothing resolved
+        let saved = h.tracking.take();
+        o.render(&mut h);
+        assert!(h.triangles.is_empty() && o.marker.tracking.is_none());
+        // tracking struct present but idle
+        h.tracking = saved;
+        h.tracking.as_mut().unwrap().status = 0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert!(o.marker.tracking.is_some() && !o.marker.drawn);
+        h.tracking.as_mut().unwrap().status = 1;
+        h.tracking.as_mut().unwrap().index = 0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        // active but on another floor: no map record
+        h.tracking.as_mut().unwrap().index = 5;
+        h.tracking.as_mut().unwrap().z = 5000.0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.marker.map, None);
+        // map scale not set yet
+        h.tracking.as_mut().unwrap().z = 0.0;
+        h.minimap.as_mut().unwrap().u_per_screen_px = 0.0;
+        o.render(&mut h);
+        assert!(h.triangles.is_empty());
+        assert!(o.marker.map.is_some() && !o.marker.drawn);
+    }
+
+    #[test]
+    fn marker_is_not_drawn_from_the_map_gate() {
+        // HideOnMap skips the minimap; the gate draws only the overlay text
+        let (mut o, mut h) = with_marker();
+        o.coords.enabled = true;
+        h.map_window_open = true;
+        assert!(o.map_gate(&mut h)); // hidden: the pointer has not moved yet
+        h.mouse = (700.0, 400.0);
+        assert!(o.map_gate(&mut h));
+        assert!(h.triangles.is_empty());
+        assert_eq!(h.draws, 1);
+    }
+
+    #[test]
+    fn delayed_memory_dump_fires_once() {
+        let mut o = Overlay {
+            mem_delay: 3,
+            ..Overlay::default()
+        };
+        let mut h = MockHost::typical();
+        o.render(&mut h);
+        o.render(&mut h);
+        assert!(h.diags.is_empty());
+        o.render(&mut h);
+        assert_eq!(h.diags, vec![Diag::MemNow]);
+        o.render(&mut h);
+        assert_eq!(h.diags.len(), 1);
+    }
+
+    // --- points of interest ------------------------------------------------
+
+    /// A point at map px (x, y) under the test record (scale 5, no
+    /// offsets): world x = map x, world y = -map y.
+    fn poi(kind: u16, submap: u8, x: f32, y: f32) -> crate::poi::Entry {
+        crate::poi::Entry {
+            id: 1,
+            kind,
+            zone: 230,
+            submap,
+            unlock: 0,
+            x: (x * 1000.0) as i32,
+            y: (-y * 1000.0) as i32,
+        }
+    }
+
+    /// Icons on, player at map (300, 180), 2 screen px per map px, clip
+    /// radius 100 around the centre (224, 324).
+    fn with_icons() -> (Overlay, MockHost) {
+        let mut o = Overlay::default();
+        o.icons.enabled = true;
+        o.icons.size = 4;
+        let mut h = MockHost::typical();
+        h.minimap = Some(crate::marker::Minimap {
+            center: (224.0, 324.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (300.0 / 512.0, 180.0 / 512.0),
+            radius_px: 100.0,
+        });
+        h.current_map = Some((230, 1));
+        h.map_record = Some(crate::poi::MapRecord {
+            scale: 5,
+            off_x: 0,
+            off_y: 0,
+        });
+        h.poi = Some(vec![
+            (poi(0, 1, 310.0, 175.0), true),  // home point, 20 px right 10 up
+            (poi(0, 1, 400.0, 180.0), true),  // 200 px away: clipped
+            (poi(2, 1, 305.0, 180.0), false), // locked survival guide
+            (poi(7, 1, 300.0, 185.0), true),  // an exit
+            (poi(6, 1, 340.0, 220.0), true),  // 80/80 px: in the square, out of the circle
+        ]);
+        (o, h)
+    }
+
+    #[test]
+    fn locked_pois_blink_unless_told_not_to() {
+        let (mut o, mut h) = with_icons();
+        o.icons.style = IconStyle::Glyph;
+        h.now_ms = ICON_BLINK_ON_MS - 1;
+        o.pois(&mut h);
+        let shown = o.icons_last.drawn;
+        assert_eq!(shown, 3, "the locked guide is in the on phase");
+        // the off phase of the period: the locked guide is skipped
+        h.now_ms = ICON_BLINK_ON_MS;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
+        h.now_ms = ICON_BLINK_PERIOD_MS - 1;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
+        // the next period: on again (the clock may have wrapped)
+        h.now_ms = 7 * ICON_BLINK_PERIOD_MS + 10;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown);
+        // blink off: steady
+        o.icons.blink = false;
+        h.now_ms = ICON_BLINK_ON_MS;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown);
+        // unlocked points never blink
+        o.icons.blink = true;
+        o.icons.show_locked = false;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
+    }
+
+    #[test]
+    fn pois_need_the_feature_a_map_and_the_table() {
+        let (mut o, mut h) = with_icons();
+        o.icons.enabled = false;
+        o.pois(&mut h);
+        assert!(h.triangles.is_empty() && h.poi_queries.is_empty());
+        assert_eq!(o.icons_last, IconsLast::default());
+
+        let (mut o, mut h) = with_icons();
+        h.map_loaded = false;
+        o.pois(&mut h);
+        assert!(h.poi_queries.is_empty());
+
+        let (mut o, mut h) = with_icons();
+        h.current_map = None;
+        o.pois(&mut h);
+        assert!(h.poi_queries.is_empty() && o.icons_last.map.is_none());
+
+        let (mut o, mut h) = with_icons();
+        h.poi = None;
+        o.pois(&mut h);
+        assert_eq!(h.poi_queries, vec![(230, 1)]);
+        assert!(h.triangles.is_empty());
+        assert_eq!(o.icons_last.map, Some((230, 1)));
+        assert!(!o.icons_last.available);
+
+        // no map record for this submap: nothing to place
+        let (mut o, mut h) = with_icons();
+        h.map_record = None;
+        o.pois(&mut h);
+        assert!(h.triangles.is_empty());
+        assert!(o.icons_last.available && !o.icons_last.record);
+
+        // the render slot runs the pass
+        let (mut o, mut h) = with_icons();
+        o.render(&mut h);
+        assert_eq!(h.poi_queries, vec![(230, 1)]);
+        assert!(o.icons_last.drawn > 0);
+    }
+
+    #[test]
+    fn pois_are_placed_like_dots_clipped_and_filtered() {
+        let (mut o, mut h) = with_icons();
+        o.pois(&mut h);
+        assert!(o.icons_last.available);
+        assert_eq!(o.icons_last.candidates, 5);
+        assert_eq!(
+            o.icons_last.drawn, 3,
+            "clipped one and the out-of-circle one"
+        );
+        assert_eq!(h.triangles.len(), 1, "one batch");
+        let v = &h.triangles[0];
+        assert_eq!(v.len() % 3, 0);
+        // the home point glyph sits around (244, 314): 20 px right, 10 up
+        let hp = crate::icons::color(crate::poi::Kind::HomePoint);
+        let (x0, y0, x1, y1) = bbox(
+            &v.iter()
+                .copied()
+                .filter(|p| p.color == hp)
+                .collect::<Vec<_>>(),
+        );
+        assert!((x0 + x1) / 2.0 - 244.0 < 0.01 && ((y0 + y1) / 2.0 - 314.0).abs() < 0.01);
+        assert!(
+            (y1 - y0 - 8.0).abs() < 0.01,
+            "size 4 units at ppu 1 -> 8 px tall"
+        );
+        // the locked guide is dimmed
+        let sg = crate::icons::locked_color(crate::icons::color(crate::poi::Kind::SurvivalGuide));
+        assert!(v.iter().any(|p| p.color == sg));
+        assert!(!v
+            .iter()
+            .any(|p| p.color == crate::icons::color(crate::poi::Kind::SurvivalGuide)));
+
+        // hide locked and exits
+        let (mut o, mut h) = with_icons();
+        o.icons.show_locked = false;
+        o.icons.show_exits = false;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 1);
+
+        // the square frame clips by Chebyshev distance: the maw at 80/80 shows
+        let (mut o, mut h) = with_icons();
+        h.square = true;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 4);
+
+        // sizes scale with the pixels per unit
+        let (mut o, mut h) = with_icons();
+        h.frame.as_mut().unwrap().ppu = 2.0;
+        o.pois(&mut h);
+        let v = &h.triangles[0];
+        let (_, y0, _, y1) = bbox(
+            &v.iter()
+                .copied()
+                .filter(|p| p.color == hp)
+                .collect::<Vec<_>>(),
+        );
+        assert!((y1 - y0 - 16.0).abs() < 0.01);
+    }
+
+    /// A 16x16 part with one sprite covering it, at texture (0.25..0.5).
+    fn art16() -> crate::sprites::IconArt {
+        crate::sprites::IconArt {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 16.0,
+            y1: 16.0,
+            quads: vec![crate::sprites::SpriteQuad {
+                name: *b"menuicon\0\0\0\0\0\0\0\0",
+                node: 1,
+                texture: 0xabc,
+                corners: [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0), (16.0, 16.0)],
+                uv: [(0.25, 0.25), (0.5, 0.25), (0.25, 0.5), (0.5, 0.5)],
+            }],
+        }
+    }
+
+    #[test]
+    fn pois_use_the_clients_art_when_it_resolves() {
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16()); // home points only
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 3);
+        assert_eq!(o.icons_last.art, 1, "the visible home point");
+        assert_eq!(h.textured.len(), 1);
+        let (tex, v) = &h.textured[0];
+        assert_eq!(*tex, 0xabc);
+        assert_eq!(v.len(), 6);
+        // size 4 units -> 8 px for the 16-unit part, centred on (244, 314)
+        let (x0, y0, x1, y1) = v.iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |(a, b, c, d), p| (a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y)),
+        );
+        assert!((x0 - 240.0).abs() < 0.01 && (x1 - 248.0).abs() < 0.01);
+        assert!((y0 - 310.0).abs() < 0.01 && (y1 - 318.0).abs() < 0.01);
+        assert!(
+            v.iter().all(|p| p.color == 0xff80_8080),
+            "neutral colour for the game's doubling draw, alpha doubling 0x80 texels to opaque"
+        );
+        assert_eq!((v[0].u, v[0].v), (0.25, 0.25));
+        assert_eq!((v[5].u, v[5].v), (0.5, 0.5));
+        // the others still got glyphs
+        assert_eq!(h.triangles.len(), 1);
+        let hp = crate::icons::color(crate::poi::Kind::HomePoint);
+        assert!(!h.triangles[0].iter().any(|p| p.color == hp));
+
+        // locked art is dimmed
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0d, art16()); // the locked survival guide
+        o.pois(&mut h);
+        assert_eq!(h.textured.len(), 1);
+        assert!(h.textured[0]
+            .1
+            .iter()
+            .all(|p| p.color == crate::icons::art_diffuse(false, 100)));
+
+        // the glyph style ignores the art
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16());
+        o.icons.style = IconStyle::Glyph;
+        o.pois(&mut h);
+        assert!(h.textured.is_empty());
+        assert_eq!(o.icons_last.art, 0);
+        assert_eq!(o.icons_last.drawn, 3);
+    }
+
+    // --- the full-screen map -----------------------------------------------
+
+    fn with_full() -> (Overlay, MockHost) {
+        let mut h = MockHost::typical();
+        h.screen = Some((1000.0, 500.0));
+        h.view = crate::full::View {
+            left: 100.0,
+            top: 200.0,
+            ppu: 1.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            center: (224.0, 324.0),
+            diameter: 220.0,
+            map_h: 220.0,
+            frame: (248.0, 248.0),
+            opacity: 0xcc,
+        };
+        h.minimap = Some(crate::marker::Minimap {
+            center: (500.0, 250.0),
+            u_per_map_px: 1.0 / 512.0,
+            u_per_screen_px: 1.0 / 1024.0,
+            player_uv: (300.0 / 512.0, 180.0 / 512.0),
+            radius_px: 500.0,
+        });
+        (Overlay::default(), h)
+    }
+
+    #[test]
+    fn full_enter_rewrites_the_view_and_exit_restores_it() {
+        let (mut o, mut h) = with_full();
+        let stock = h.view;
+        o.full_enter(&mut h);
+        assert!(o.full.on);
+        assert!((o.full.zoom - 500.0 / 512.0).abs() < 1e-4, "fit by default");
+        let v = h.view;
+        assert_eq!(v.center, (500.0, 250.0));
+        assert_eq!(v.ppu, 1.0, "the stock scale stays");
+        assert!(
+            (v.diameter * v.ppu - 1000.0).abs() < 1e-3,
+            "the quad grows in units"
+        );
+        assert_eq!(
+            o.full.pan,
+            (256.0 - 300.6, 256.0 - 180.2),
+            "centred on the map"
+        );
+        assert!(h.square, "square clip covers the whole quad");
+        assert_eq!(o.full.view, Some(v));
+        // every frame re-applies (the stock may have reset the fields)
+        h.view = stock;
+        h.square = false;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view, v);
+        assert!(h.square);
+        // entering twice is harmless
+        o.full_enter(&mut h);
+        assert_eq!(o.full.saved, Some((stock, false)));
+        o.full_exit(&mut h);
+        assert!(!o.full.on);
+        assert_eq!(h.view, stock);
+        assert!(!h.square);
+        // the opening zoom setting is a percentage of the fit
+        o.full_cfg.zoom = 200;
+        o.full_enter(&mut h);
+        assert!((o.full.zoom - 2.0 * 500.0 / 512.0).abs() < 1e-4);
+        o.full_exit(&mut h);
+        // no screen size: nothing applied, still on
+        h.screen = None;
+        o.full_enter(&mut h);
+        assert!(o.full.on && o.full.view.is_none());
+        assert_eq!(h.view, stock);
+    }
+
+    #[test]
+    fn full_opacity_follows_the_minimap_or_the_setting() {
+        let (mut o, mut h) = with_full();
+        // default: the minimap's byte, untouched and tracked live
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 0xcc);
+        h.view.opacity = 0x80; // `//ffxidb opacity 50` while the map is open
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 0x80, "left as the minimap has it");
+        o.full_exit(&mut h);
+        assert_eq!(h.view.opacity, 0x80, "the meanwhile change sticks");
+        // a percentage of its own: applied every frame, the stock byte back on exit
+        o.full_cfg.opacity = Some(60);
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 153);
+        h.view.opacity = 0x80;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 153, "re-applied each frame");
+        // changing the setting while on takes effect on the next frame
+        o.full_cfg.opacity = Some(100);
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 254);
+        o.full_exit(&mut h);
+        assert_eq!(h.view.opacity, 0x80, "what was there at entry");
+        assert_eq!(h.view.diameter, 220.0, "the rest of the view too");
+    }
+
+    #[test]
+    fn full_pan_shifts_the_centre_and_the_mouse_is_owned() {
+        let (mut o, mut h) = with_full();
+        o.pan(&mut h);
+        assert!(h.center_shifts.is_empty(), "off: untouched");
+        assert!(!o.mouse(&mut h, crate::full::MOUSE_DOWN, 0, 0, (10.0, 10.0)));
+        o.full_enter(&mut h);
+        o.full.set_zoom(2.0);
+        o.full.center_player();
+        assert!(o.mouse(&mut h, crate::full::MOUSE_DOWN, 0, 0, (10.0, 10.0)));
+        assert!(o.mouse(&mut h, crate::full::MOUSE_MOVE, 0, 0, (30.0, 10.0)));
+        assert_eq!(h.mouse_set, vec![(10.0, 10.0), (30.0, 10.0)]);
+        assert!((o.full.pan.0 + 10.0).abs() < 1e-4);
+        o.pan(&mut h);
+        assert_eq!(h.center_shifts.len(), 1);
+        assert!((h.center_shifts[0].0 + 10.0 / 512.0).abs() < 1e-6);
+        assert_eq!(h.center_shifts[0].1, 0.0);
+        // the marker: the frame origin moves by minus the pan in screen px
+        // (2 px per map px here) at the frame bind, and is put back at the
+        // render tail; the mask bind does nothing
+        let before = h.view;
+        o.frame_bind(&mut h, crate::api::TEX_MASK);
+        assert!(h.origin_shifts.is_empty());
+        o.frame_bind(&mut h, crate::api::TEX_FRAME);
+        assert_eq!(h.origin_shifts, vec![(20.0, 0.0)]);
+        assert_eq!(h.view.left, before.left + 20.0);
+        o.render(&mut h);
+        assert_eq!(h.view, before);
+        // no pan: no shift
+        o.full.pan = (0.0, 0.0);
+        o.frame_bind(&mut h, crate::api::TEX_FRAME);
+        assert_eq!(h.origin_shifts.len(), 1);
+    }
+
+    #[test]
+    fn close_key_shuts_the_full_map_and_is_blocked_with_its_release() {
+        use crate::offsets::windower::{DIK_ESCAPE, KEY_PRESSED};
+        let (mut o, mut h) = with_full();
+        let stock = h.view;
+        // off: nothing is taken, not even the close key
+        assert!(!o.key(&mut h, DIK_ESCAPE, KEY_PRESSED, 0));
+        assert!(!o.key(&mut h, DIK_ESCAPE, 0, 0));
+        o.full_enter(&mut h);
+        // other keys, and a key another plugin already blocked, pass
+        assert!(!o.key(&mut h, 0x1c, KEY_PRESSED, 0));
+        assert!(!o.key(&mut h, DIK_ESCAPE, KEY_PRESSED, 1));
+        assert!(o.full.on);
+        // the close key: map off, press and release both blocked. The
+        // flags and blocked bytes arrive with uninitialised upper bytes.
+        assert!(o.key(
+            &mut h,
+            DIK_ESCAPE,
+            0xdead_ee00 | KEY_PRESSED | 0x03,
+            0x0012_3400
+        ));
+        assert!(!o.full.on);
+        assert_eq!(h.view, stock);
+        assert!(
+            o.key(&mut h, DIK_ESCAPE, 0xdead_ee00, 0x0012_3400),
+            "the release of a consumed press"
+        );
+        assert!(!o.key(&mut h, DIK_ESCAPE, 0, 0), "a later release passes");
+        // no close key configured
+        o.full_cfg.close_key = 0;
+        o.full_enter(&mut h);
+        assert!(!o.key(&mut h, DIK_ESCAPE, KEY_PRESSED, 0));
+        assert!(o.full.on);
+        // watching prints each event
+        o.key_watch = true;
+        o.key(&mut h, 0x1c, KEY_PRESSED, 0);
+        assert_eq!(h.printed.last().unwrap(), "  key 0x1c down flags 0x40");
+    }
+
+    #[test]
+    fn sticks_pan_and_zoom_the_full_map_and_are_captured_while_it_is_on() {
+        let (mut o, mut h) = with_full();
+        h.now_ms = 5000;
+        h.sticks = Some([1.0, 0.0, 0.0, 0.0]);
+        o.map_gate(&mut h);
+        assert!(h.captures.is_empty(), "off: the pad is the game's");
+        o.full_enter(&mut h);
+        assert_eq!(h.captures, vec![true]);
+        let z = o.full.zoom;
+        let pan = o.full.pan;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan, "the first frame only starts the clock");
+        // 100 ms of full right: 150 screen px of view travel, in map px
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.pan.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert_eq!(o.full.pan.1, pan.1);
+        // up moves the view up (the pan goes negative in y)
+        let pan = o.full.pan;
+        h.sticks = Some([0.0, 1.0, 0.0, 0.0]);
+        h.now_ms += 50;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan.0, pan.0);
+        assert!((o.full.pan.1 - (pan.1 - 75.0 / z)).abs() < 1e-3);
+        // inside the dead zone: nothing; a stall is capped at 100 ms
+        let pan = o.full.pan;
+        h.sticks = Some([0.15, -0.15, 0.0, 0.0]);
+        h.now_ms += 5000;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan);
+        h.sticks = Some([-1.0, 0.0, 0.0, 0.0]);
+        h.now_ms += 5000;
+        o.map_gate(&mut h);
+        assert!(
+            (o.full.pan.0 - (pan.0 - 150.0 / z)).abs() < 1e-3,
+            "capped stall"
+        );
+        // right stick up zooms in about the screen centre, down zooms out
+        assert_eq!(o.full.zoom, z);
+        h.sticks = Some([0.0, 0.0, 0.0, 1.0]);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.zoom - z * PAD_ZOOM_PER_S.powf(0.1)).abs() < 1e-3);
+        h.sticks = Some([0.0, 0.0, 0.0, -1.0]);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.zoom - z).abs() < 1e-3);
+        // no pad state at all: nothing moves
+        let pan = o.full.pan;
+        h.sticks = None;
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert_eq!(o.full.pan, pan);
+        // closing hands the sticks back
+        o.full_exit(&mut h);
+        assert_eq!(h.captures, vec![true, false]);
+        assert_eq!(o.stick_ms, None);
+        o.full_exit(&mut h);
+        assert_eq!(h.captures.len(), 2, "already off: not repeated");
+    }
+
+    #[test]
+    fn cancel_button_press_shuts_the_full_map() {
+        let (mut o, mut h) = with_full();
+        o.full_cfg.cancel_button = 9;
+        h.pad = Some(1 << 9);
+        assert!(!o.map_gate(&mut h), "off: the pad is not read");
+        assert_eq!(o.pad_prev, 0);
+        o.full_enter(&mut h);
+        o.map_gate(&mut h);
+        assert!(o.full.on, "already held when the map opened: not a press");
+        h.pad = Some(0);
+        o.map_gate(&mut h);
+        h.pad = Some((1 << 9) | (1 << 12));
+        o.map_gate(&mut h);
+        assert!(!o.full.on, "a fresh press closes it");
+        // another button, with the watch on, is printed and ignored
+        o.full_enter(&mut h);
+        o.pad_watch = true;
+        h.pad = Some((1 << 9) | (1 << 12) | (1 << 33));
+        o.map_gate(&mut h);
+        assert!(o.full.on);
+        assert_eq!(
+            h.printed.last().unwrap(),
+            "  pad pressed: button 33 (held mask 0x200001200)"
+        );
+        // no button configured, no input object: nothing happens
+        o.full_cfg.cancel_button = crate::offsets::pad::NO_BUTTON;
+        h.pad = None;
+        o.map_gate(&mut h);
+        h.pad = Some(1 << 9);
+        o.map_gate(&mut h);
+        assert!(o.full.on);
+    }
+
+    #[test]
+    fn full_mode_shows_pointer_coordinates() {
+        let (mut o, mut h) = with_full();
+        o.coords.enabled = true;
+        o.full_enter(&mut h);
+        o.overlay(&mut h);
+        assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "hidden until the pointer moves");
+        h.mouse = (520.0, 240.0); // 20 px right, 10 up of the centre at 2 px/map px
+        o.overlay(&mut h);
+        assert_eq!(h.text.as_deref(), Some(&*format_coords(310, 175)));
+        assert_eq!(h.visible, Some(true));
+    }
+
+    #[test]
+    fn idle_alpha_is_full_then_fades_to_nothing() {
+        assert_eq!(idle_alpha(0), 255);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS), 255);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS + POINTER_FADE_MS / 2), 128);
+        assert_eq!(idle_alpha(POINTER_IDLE_MS + POINTER_FADE_MS), 0);
+        assert_eq!(idle_alpha(u32::MAX), 0);
+        assert_eq!(scale_alpha(0xa020_2020, 255), 0xa020_2020);
+        assert_eq!(scale_alpha(0xa020_2020, 128), 0x5020_2020);
+        assert_eq!(scale_alpha(0xffff_ffff, 0), 0x00ff_ffff);
+    }
+
+    #[test]
+    fn pointer_overlay_hides_until_the_mouse_moves_and_fades_when_idle() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        h.mouse = (700.0, 400.0);
+        h.now_ms = 1000;
+        o.coords.hide_on_map = false;
+        o.map_gate(&mut h);
+        // opened: nothing until the pointer moves, however long it rests
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.draws, 0);
+        h.now_ms += 60_000;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert!(h.colors.is_empty(), "no colour change while hidden at full");
+        // a move: shown at the configured colours (already on the element)
+        h.mouse = (710.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(h.text.as_deref(), Some(UNCALIBRATED_TEXT));
+        assert_eq!(h.draws, 1);
+        assert!(h.colors.is_empty());
+        // resting for the idle time: still full
+        h.now_ms += POINTER_IDLE_MS;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert!(h.colors.is_empty());
+        // half way through the fade: both colours at half alpha
+        h.now_ms += POINTER_FADE_MS / 2;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(
+                scale_alpha(o.coords.text_color, 128),
+                scale_alpha(o.coords.bg_color, 128)
+            ))
+        );
+        let n = h.colors.len();
+        o.render(&mut h);
+        assert_eq!(h.colors.len(), n, "the same alpha is not re-applied");
+        // faded out: hidden, nothing drawn
+        h.now_ms += POINTER_FADE_MS / 2;
+        let draws = h.draws;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        assert_eq!(h.draws, draws);
+        // a move brings it straight back at full strength
+        h.mouse = (720.0, 400.0);
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(o.coords.text_color, o.coords.bg_color)),
+            "the configured colours restored"
+        );
+        // back on the frame: full strength, and the next opening starts
+        // hidden again even with the pointer where it was
+        h.now_ms += POINTER_IDLE_MS + POINTER_FADE_MS;
+        o.render(&mut h);
+        assert_eq!(h.visible, Some(false));
+        h.map_window_open = false;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(!o.pointer_mode);
+        assert_eq!(h.visible, Some(true));
+        assert_eq!(
+            h.colors.last(),
+            Some(&(o.coords.text_color, o.coords.bg_color))
+        );
+        assert_eq!(h.text.as_deref(), Some("(300, 180) I-6"));
+        h.map_window_open = true;
+        o.map_gate(&mut h);
+        o.render(&mut h);
+        assert!(o.pointer_mode);
+        assert_eq!(h.visible, Some(false), "re-armed on re-entry");
+    }
+
+    #[test]
+    fn apply_settings_puts_the_colours_back_unscaled() {
+        let mut o = enabled();
+        let mut h = MockHost::typical();
+        h.map_window_open = true;
+        o.coords.hide_on_map = false;
+        o.map_gate(&mut h);
+        wake(&mut o, &mut h);
+        o.render(&mut h);
+        h.now_ms += POINTER_IDLE_MS + POINTER_FADE_MS / 2;
+        o.render(&mut h);
+        assert_eq!(o.idle.alpha, 128);
+        // ApplySettings pushes the style, colours unscaled: the fade is
+        // re-applied on the next frame rather than assumed still there
+        o.apply_settings(&mut h);
+        assert_eq!(o.idle.alpha, 255);
+        let n = h.colors.len();
+        o.render(&mut h);
+        assert_eq!(h.colors.len(), n + 1);
+        assert_eq!(o.idle.alpha, 128);
+    }
+}

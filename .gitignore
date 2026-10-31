@@ -16,6 +16,9 @@ build/
 # Generated artwork (derived from the DLL's embedded resources)
 *.png
 
+# Rust build output (the DLL is rebuilt from rust/)
+rust/target/
+
 # Scratch / OS / Python
 __pycache__/
 *.pyc
