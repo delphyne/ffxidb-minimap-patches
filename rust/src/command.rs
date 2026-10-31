@@ -36,9 +36,6 @@ pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
 pub const MSG_ICONS_HEADER: &str = "FFXIDB icons (map points of interest):";
 pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style, opacity; 'icons debug'.";
 pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
-pub const MSG_FULL_ON: &str =
-    "FFXIDB: full-screen map on (drag to pan, wheel to zoom; 'full' again to close).";
-pub const MSG_FULL_OFF: &str = "FFXIDB: full-screen map off.";
 pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, decimal or 0x.., 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full opacity <percent|minimap>' (saved), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
 pub const MSG_KEYS_ON: &str =
     "FFXIDB: printing key events (code, down/up, flags); 'full keys' again to stop.";
@@ -272,13 +269,13 @@ impl Overlay {
         host.print(MSG_ICONS_UNKNOWN);
     }
 
+    /// Opening and closing print nothing: a chat line makes the console
+    /// flash up over the map with whatever else is in its buffer.
     pub fn set_full(&mut self, host: &mut impl Host, on: bool) {
         if on {
             self.full_enter(host);
-            host.print(MSG_FULL_ON);
         } else {
             self.full_exit(host);
-            host.print(MSG_FULL_OFF);
         }
     }
 
@@ -704,9 +701,10 @@ mod tests {
             player_uv: (0.0, 0.0),
             radius_px: 500.0,
         });
+        let printed = h.printed.len();
         assert!(o.handle_command(&mut h, &toks("full")));
         assert!(o.full.on);
-        assert_eq!(h.printed.last().unwrap(), MSG_FULL_ON);
+        assert_eq!(h.printed.len(), printed, "opening is silent");
         let z = o.full.zoom;
         assert!(o.handle_command(&mut h, &toks("full zoom+")));
         assert!((o.full.zoom - z * full::CMD_STEP).abs() < 1e-4);
@@ -739,9 +737,10 @@ mod tests {
         assert_eq!(h.printed.last().unwrap(), "  CancelButton: 9");
         assert!(o.handle_command(&mut h, &toks("full bogus")));
         assert_eq!(h.printed.last().unwrap(), MSG_FULL_UNKNOWN);
+        let printed = h.printed.len();
         assert!(o.handle_command(&mut h, &toks("full off")));
         assert!(!o.full.on);
-        assert_eq!(h.printed.last().unwrap(), MSG_FULL_OFF);
+        assert_eq!(h.printed.len(), printed, "closing is silent");
         assert!(o.handle_command(&mut h, &toks("full on")));
         assert!(o.full.on);
     }
