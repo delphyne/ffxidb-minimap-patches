@@ -230,13 +230,13 @@ mod tests {
         assert_eq!(with_opacity(0x8012_3456, 0), 0x0012_3456);
         assert_eq!(
             art_diffuse(true, 100),
-            0x8080_8080,
-            "0x80 is neutral for MODULATE2X"
+            0xff80_8080,
+            "0x80 colour is neutral for MODULATE2X; alpha 0xff doubles a 0x80 texel to opaque"
         );
-        assert_eq!(art_diffuse(true, 50), 0x4080_8080);
+        assert_eq!(art_diffuse(true, 50), 0x7f80_8080);
         let l = art_diffuse(false, 100);
         assert_eq!(l & 0x00ff_ffff, 0x0048_4848);
-        assert_eq!(l >> 24, 0x80 * 60 / 100);
+        assert_eq!(l >> 24, 0xff * 60 / 100);
     }
 
     #[test]

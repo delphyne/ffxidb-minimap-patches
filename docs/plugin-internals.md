@@ -298,9 +298,11 @@ it so the larger side is `2 × Size` minimap units. The game draws its
 sprites with `D3DTOP_MODULATE2X` and 0x80 vertex colours (`FUN_0bdff300`
 sets `(0, COLOROP, 5)`), i.e. its textures' alpha is on a 0..0x80 scale:
 drawn with a plain modulate they came out half transparent (seen
-2026-10-29), so the patch uses MODULATE2X with a neutral 0x80 diffuse whose
-alpha carries the `Opacity` setting; a locked point is dimmed to 0x48 at
-60 % of that alpha. `//ffxidb icons style glyph`
+2026-10-29), so the patch uses MODULATE2X with a neutral 0x80 diffuse
+colour and a diffuse alpha of 0xff × the `Opacity` setting (the doubling
+has to lift a 0x80 texel to opaque; an 0x80 diffuse alpha cancelled it and
+left the icons half transparent again, seen 2026-10-30); a locked point is
+dimmed to 0x48 at 60 % of that alpha. `//ffxidb icons style glyph`
 falls back to the patch's shapes; so does an unmatched client build.
 **First in-game run 2026-10-29:** both signatures matched, all eight map
 icons resolved to live textures (`menu    maphp`, `mapsg`, `mapat`,

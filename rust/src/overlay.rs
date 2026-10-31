@@ -1575,8 +1575,8 @@ pub mod tests {
         assert!((x0 - 240.0).abs() < 0.01 && (x1 - 248.0).abs() < 0.01);
         assert!((y0 - 310.0).abs() < 0.01 && (y1 - 318.0).abs() < 0.01);
         assert!(
-            v.iter().all(|p| p.color == 0x8080_8080),
-            "neutral for the game's doubling draw"
+            v.iter().all(|p| p.color == 0xff80_8080),
+            "neutral colour for the game's doubling draw, alpha doubling 0x80 texels to opaque"
         );
         assert_eq!((v[0].u, v[0].v), (0.25, 0.25));
         assert_eq!((v[5].u, v[5].v), (0.5, 0.5));

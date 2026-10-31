@@ -403,13 +403,16 @@ pub const PLUS_OUTLINE_UNITS: f32 = 1.0;
 
 /// Point-of-interest glyphs: the dark outline width, minimap units.
 pub const ICON_OUTLINE_UNITS: f32 = 1.0;
-/// The client's sprites are drawn with MODULATE2X, so a channel of 0x80 is
-/// neutral and the textures' alpha is on a 0..0x80 scale (drawn with a plain
-/// modulate they come out half transparent). Diffuse used for the icon art:
-/// neutral colour, alpha = `ICON_ART_ALPHA` × opacity; locked points are
-/// dimmed to `ICON_LOCKED_RGB` and get `ICON_LOCKED_ALPHA_PCT` of the alpha.
+/// The client's sprites are drawn with MODULATE2X, so a colour channel of
+/// 0x80 is neutral, and the textures' alpha is on a 0..0x80 scale (drawn
+/// with a plain modulate and a white diffuse they came out half
+/// transparent). The doubling has to bring a 0x80 texel to opaque, so the
+/// diffuse alpha is 0xff × opacity (an 0x80 diffuse alpha cancelled the
+/// doubling and left them half transparent again, seen 2026-10-30).
+/// Locked points are dimmed to `ICON_LOCKED_RGB` and get
+/// `ICON_LOCKED_ALPHA_PCT` of the alpha.
 pub const ICON_ART_RGB: u32 = 0x80;
-pub const ICON_ART_ALPHA: u32 = 0x80;
+pub const ICON_ART_ALPHA: u32 = 0xff;
 pub const ICON_LOCKED_RGB: u32 = 0x48;
 pub const ICON_LOCKED_ALPHA_PCT: u32 = 60;
 
