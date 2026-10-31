@@ -1,7 +1,7 @@
 # Toolchain setup
 
 This was developed on macOS (Apple Silicon) and is also set up on Linux
-(Bazzite, a Fedora Atomic desktop), both with Homebrew. The per-tool sections
+(Bazzite, a Fedora Atomic desktop, and SteamOS), all with Homebrew. The per-tool sections
 below call out where each OS differs; [Linux / Bazzite](#linux--bazzite-quick-path)
 has the whole Linux path in one place. You supply your own copies of the
 binaries from a Windower 4 install; none are included here.
@@ -59,6 +59,30 @@ objdump --version                            # GNU binutils, already on the imag
 Ghidra's bundled Linux x86-64 decompiler works as shipped, so the Apple Silicon
 build step below does not apply. Python 3 and GNU `objdump` are already part of
 the Bazzite image.
+
+### SteamOS (Steam Deck)
+
+SteamOS is Arch-based with a read-only system image, so the same rule holds: no
+`pacman`, everything through Homebrew and your home directory. Install brew from
+<https://brew.sh> if it is not already there, then follow the quick path above,
+with two differences:
+
+- SteamOS's default `~/.bashrc` does not source `~/.bashrc.d/`. Either put the
+  exports straight into `~/.bashrc`, or add this line to it:
+
+  ```sh
+  for f in "$HOME"/.bashrc.d/*.sh; do [ -r "$f" ] && . "$f"; done; unset f
+  ```
+
+- Any JDK 21 works. If you already manage Java with asdf (e.g.
+  `corretto-21.0.3.9.1`), skip `openjdk@21` and point `JAVA_HOME` at the asdf
+  install instead; its shim is already on `PATH`:
+
+  ```sh
+  export JAVA_HOME="$(asdf where java)"
+  ```
+
+Python 3 and GNU `objdump` are part of the SteamOS image, as on Bazzite.
 
 ### Where Windower lives on Linux
 
