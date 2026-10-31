@@ -415,6 +415,10 @@ pub const ICON_ART_RGB: u32 = 0x80;
 pub const ICON_ART_ALPHA: u32 = 0xff;
 pub const ICON_LOCKED_RGB: u32 = 0x48;
 pub const ICON_LOCKED_ALPHA_PCT: u32 = 60;
+/// Locked points blink like the game's map: shown for the first
+/// `ICON_BLINK_ON_MS` of every `ICON_BLINK_PERIOD_MS`.
+pub const ICON_BLINK_PERIOD_MS: u32 = 1000;
+pub const ICON_BLINK_ON_MS: u32 = 500;
 
 /// Overlay constants.
 pub const OVERLAY_ELEMENT: &str = "__FFXIDB_COORDS__";

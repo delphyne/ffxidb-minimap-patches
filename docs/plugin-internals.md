@@ -540,7 +540,8 @@ with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
 
 The patch also writes a second block, `<Track>` (`Enabled` false, `Color`
 `#FFFF2020`, `Size` 8), a third, `<Icons>` (`Enabled` false, `Size` 5,
-`ShowLocked` true, `ShowExits` true, `Style` game), and a fourth, `<Full>`
+`ShowLocked` true, `ShowExits` true, `Style` game, `Opacity` 100, `Blink`
+true), and a fourth, `<Full>`
 (`Zoom` 0 = fit), read and written by the same hooks (`xml.rs`
 `load_element` / `write_blocks`).
 

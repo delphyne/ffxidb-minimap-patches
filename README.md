@@ -73,9 +73,11 @@ enabled):
   positions, read live from the client's own per-zone data through the
   game's resource lookup, so nothing has to be kept up to date. Points the
   game shows as unavailable (an unregistered home point, an unread guide)
-  are dimmed (`showlocked false` hides them); `showexits false` hides zone
-  lines and floor changes. `//ffxidb icons` lists its settings (`enabled`,
-  `size`, `showlocked`, `showexits`, `style`); they persist as an `<Icons>`
+  are dimmed and blink like the game's own map draws them (`showlocked
+  false` hides them, `blink false` holds them steady); `showexits false`
+  hides zone lines and floor changes. `//ffxidb icons` lists its settings
+  (`enabled`, `size`, `showlocked`, `showexits`, `style`, `opacity`,
+  `blink`); they persist as an `<Icons>`
   block. The icons are the client's own art, borrowed at run time from the
   UI sprites the full-screen map draws them with (no files read, nothing
   extracted); `style glyph` uses the patch's simple shapes instead, which

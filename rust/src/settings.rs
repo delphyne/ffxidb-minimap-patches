@@ -319,13 +319,14 @@ impl Block for Track {
 // ---------------------------------------------------------------------------
 // <Icons>: the game's map points of interest on the minimap
 
-pub const ICONS_KEYS: [&str; 6] = [
+pub const ICONS_KEYS: [&str; 7] = [
     "Enabled",
     "Size",
     "ShowLocked",
     "ShowExits",
     "Style",
     "Opacity",
+    "Blink",
 ];
 pub const I_ENABLED: usize = 0;
 pub const I_SIZE: usize = 1;
@@ -333,6 +334,7 @@ pub const I_SHOWLOCKED: usize = 2;
 pub const I_SHOWEXITS: usize = 3;
 pub const I_STYLE: usize = 4;
 pub const I_OPACITY: usize = 5;
+pub const I_BLINK: usize = 6;
 
 /// What the icons are drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,6 +377,8 @@ pub struct Icons {
     pub style: IconStyle,
     /// 0..100, the icons' opacity.
     pub opacity: u32,
+    /// Blink the locked points, as the game's map does.
+    pub blink: bool,
 }
 
 impl Default for Icons {
@@ -386,6 +390,7 @@ impl Default for Icons {
             show_exits: true,
             style: IconStyle::Game,
             opacity: 100,
+            blink: true,
         }
     }
 }
@@ -420,6 +425,7 @@ impl Block for Icons {
                 }
                 self.opacity = v;
             }
+            I_BLINK => self.blink = parse_bool(value).ok_or(BadValue)?,
             _ => return Err(BadValue),
         }
         Ok(())
@@ -434,6 +440,7 @@ impl Block for Icons {
             I_SHOWEXITS => b(self.show_exits),
             I_STYLE => self.style.name().to_string(),
             I_OPACITY => self.opacity.to_string(),
+            I_BLINK => b(self.blink),
             _ => String::new(),
         }
     }
@@ -733,7 +740,7 @@ mod tests {
     #[test]
     fn icons_defaults_keys_and_round_trip() {
         let i = Icons::default();
-        assert!(!i.enabled && i.show_locked && i.show_exits);
+        assert!(!i.enabled && i.show_locked && i.show_exits && i.blink);
         assert_eq!(i.size, 5);
         assert_eq!(<Icons as Block>::NAME, "Icons");
         assert_eq!(Icons::find_key(b"showlocked"), Some(I_SHOWLOCKED));
@@ -746,6 +753,7 @@ mod tests {
         u.set(I_SHOWEXITS, b"off").unwrap();
         u.set(I_STYLE, b"GLYPH").unwrap();
         u.set(I_OPACITY, b"70").unwrap();
+        u.set(I_BLINK, b"off").unwrap();
         assert_eq!(
             u,
             Icons {
@@ -754,7 +762,8 @@ mod tests {
                 show_locked: false,
                 show_exits: false,
                 style: IconStyle::Glyph,
-                opacity: 70
+                opacity: 70,
+                blink: false,
             }
         );
         let mut v = Icons::default();

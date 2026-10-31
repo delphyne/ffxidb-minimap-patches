@@ -11,8 +11,9 @@ use crate::layout::{effective_scale, frame_position, pointer_position, Frame, In
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
-    BG_BORDER_PX, FRAME_LINE_HALF, ICON_OUTLINE_UNITS, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO,
-    POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
+    BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_OUTLINE_UNITS,
+    PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS,
+    ROUND_INSETS,
 };
 use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
@@ -288,13 +289,16 @@ impl Overlay {
         let half = self.icons.size as f32 * ppu;
         let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
         let square = host.square_flag();
+        // locked points blink like the game's: off for part of each period
+        let blink_off =
+            self.icons.blink && host.now_ms() % ICON_BLINK_PERIOD_MS >= ICON_BLINK_ON_MS;
         let mut verts = Vec::new();
         for (e, unlocked) in &list {
             let kind = e.kind();
             if kind.is_exit() && !self.icons.show_exits {
                 continue;
             }
-            if !unlocked && !self.icons.show_locked {
+            if !unlocked && (!self.icons.show_locked || blink_off) {
                 continue;
             }
             let Some(p) = mm.to_screen(e.map_px(&rec)) else {
@@ -1437,6 +1441,37 @@ pub mod tests {
             (poi(6, 1, 340.0, 220.0), true),  // 80/80 px: in the square, out of the circle
         ]);
         (o, h)
+    }
+
+    #[test]
+    fn locked_pois_blink_unless_told_not_to() {
+        let (mut o, mut h) = with_icons();
+        o.icons.style = IconStyle::Glyph;
+        h.now_ms = ICON_BLINK_ON_MS - 1;
+        o.pois(&mut h);
+        let shown = o.icons_last.drawn;
+        assert_eq!(shown, 3, "the locked guide is in the on phase");
+        // the off phase of the period: the locked guide is skipped
+        h.now_ms = ICON_BLINK_ON_MS;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
+        h.now_ms = ICON_BLINK_PERIOD_MS - 1;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
+        // the next period: on again (the clock may have wrapped)
+        h.now_ms = 7 * ICON_BLINK_PERIOD_MS + 10;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown);
+        // blink off: steady
+        o.icons.blink = false;
+        h.now_ms = ICON_BLINK_ON_MS;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown);
+        // unlocked points never blink
+        o.icons.blink = true;
+        o.icons.show_locked = false;
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, shown - 1);
     }
 
     #[test]
