@@ -93,9 +93,14 @@ enabled):
   false` hides them, `blink false` holds them steady); `showexits false`
   hides zone lines and floor changes. `//ffxidb icons` lists its settings
   (`enabled`, `size`, `showlocked`, `showexits`, `style`, `opacity`,
-  `blink`); they persist as an `<Icons>`
+  `blink`, `zoomcurve`); they persist as an `<Icons>`
   block. `size` is the minimap's; the full-screen map has its own
-  (`full iconsize`). The icons are the client's own art, borrowed at run time from the
+  (`full iconsize`). Both are the size at 100% zoom (the stock `zoom`
+  1.0 on the minimap, the fit on the full map, what `full zoom 100`
+  gives); zooming in or out grows or shrinks the icons by the zoom to
+  the power `zoomcurve` (default 0.75: at 200% icons are 1.68× their
+  size, at 50% 0.59×; 0 keeps them one size, 1 makes them part of the
+  map). The icons are the client's own art, borrowed at run time from the
   UI sprites the full-screen map draws them with (no files read, nothing
   extracted); `style glyph` uses the patch's simple shapes instead, which
   are also the fallback on an unmatched client build. **Built 2026-10-23,

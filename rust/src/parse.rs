@@ -48,6 +48,39 @@ pub fn parse_uint(s: &[u8]) -> Option<u32> {
     Some(v)
 }
 
+/// A non-negative decimal with up to two places, in hundredths: `0.75`,
+/// `.75` and `1` give 75, 75 and 100. More places, a sign, or anything
+/// else is None.
+pub fn parse_hundredths(s: &[u8]) -> Option<u32> {
+    let (whole, frac) = match s.iter().position(|&c| c == b'.') {
+        Some(i) => (&s[..i], &s[i + 1..]),
+        None => (s, &b""[..]),
+    };
+    if whole.is_empty() && frac.is_empty() || frac.len() > 2 {
+        return None;
+    }
+    let digits = |d: &[u8]| -> Option<u32> {
+        d.iter().try_fold(0u32, |v, &c| {
+            c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)
+        })
+    };
+    let w = if whole.is_empty() { 0 } else { digits(whole)? };
+    if w > MAX_INT / 100 {
+        return None;
+    }
+    let f = digits(frac)? * if frac.len() == 1 { 10 } else { 1 };
+    Some(w * 100 + f)
+}
+
+/// Hundredths as a decimal: 75 is `0.75`, 100 is `1`, 150 is `1.5`.
+pub fn fmt_hundredths(v: u32) -> String {
+    match (v / 100, v % 100) {
+        (w, 0) => w.to_string(),
+        (w, f) if f % 10 == 0 => format!("{w}.{}", f / 10),
+        (w, f) => format!("{w}.{f:02}"),
+    }
+}
+
 /// Is `s` a dash the game's chat input may have substituted for `-`:
 /// ASCII `-`, or Shift-JIS `81 5B`..`81 5D` / `81 7C`. Returns its length.
 fn dash_len(s: &[u8]) -> usize {
@@ -217,5 +250,36 @@ mod tests {
         assert!(ieq(b"", b""));
         assert!(!ieq(b"coord", b"coords"));
         assert!(!ieq(b"x", b"y"));
+    }
+}
+
+#[cfg(test)]
+mod hundredths_tests {
+    use super::*;
+
+    #[test]
+    fn hundredths_parse_and_print() {
+        assert_eq!(parse_hundredths(b"0.75"), Some(75));
+        assert_eq!(parse_hundredths(b".75"), Some(75));
+        assert_eq!(parse_hundredths(b"1"), Some(100));
+        assert_eq!(parse_hundredths(b"1."), Some(100));
+        assert_eq!(parse_hundredths(b"1.5"), Some(150));
+        assert_eq!(parse_hundredths(b"0.05"), Some(5));
+        assert_eq!(parse_hundredths(b"0"), Some(0));
+        assert_eq!(parse_hundredths(b"0.751"), None, "too many places");
+        assert_eq!(parse_hundredths(b"-1"), None);
+        assert_eq!(parse_hundredths(b""), None);
+        assert_eq!(parse_hundredths(b"."), None);
+        assert_eq!(parse_hundredths(b"x"), None);
+        assert_eq!(parse_hundredths(b"1.x"), None);
+        assert_eq!(parse_hundredths(b"99999999"), None);
+        assert_eq!(fmt_hundredths(75), "0.75");
+        assert_eq!(fmt_hundredths(100), "1");
+        assert_eq!(fmt_hundredths(150), "1.5");
+        assert_eq!(fmt_hundredths(5), "0.05");
+        assert_eq!(fmt_hundredths(0), "0");
+        for v in [0, 5, 50, 75, 100, 125, 400] {
+            assert_eq!(parse_hundredths(fmt_hundredths(v).as_bytes()), Some(v));
+        }
     }
 }

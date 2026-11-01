@@ -24,6 +24,22 @@ pub fn color(kind: Kind) -> u32 {
     }
 }
 
+/// How much a point-of-interest icon grows with the map's zoom:
+/// `(zoom / reference) ^ curve`, with `curve` in hundredths (75 = the
+/// default 0.75: at twice the reference zoom icons are 1.68× their size,
+/// at half 0.59×; 0 holds them constant). 1 when either zoom is unusable.
+pub fn zoom_factor(px_per_map_px: f32, reference: f32, curve_hundredths: u32) -> f32 {
+    if !(px_per_map_px > 0.0 && reference > 0.0) || !px_per_map_px.is_finite() {
+        return 1.0;
+    }
+    let f = (px_per_map_px / reference).powf(curve_hundredths as f32 / 100.0);
+    if f.is_finite() && f > 0.0 {
+        f
+    } else {
+        1.0
+    }
+}
+
 /// `c` with its alpha scaled to `pct` percent.
 pub fn with_opacity(c: u32, pct: u32) -> u32 {
     let a = (c >> 24) * pct.min(100) / 100;
@@ -221,6 +237,24 @@ mod tests {
         assert!(g[n..].iter().all(|p| p.color == 0x80ff_0000));
         assert_eq!(bbox(&g[..n]).1, -12.0);
         assert_eq!(bbox(&g[n..]).1, -10.0);
+    }
+
+    #[test]
+    fn zoom_factor_is_a_power_of_the_relative_zoom() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(
+            close(zoom_factor(2.0, 2.0, 75), 1.0),
+            "at the reference: as set"
+        );
+        assert!(close(zoom_factor(4.0, 2.0, 75), 2f32.powf(0.75)));
+        assert!(close(zoom_factor(1.0, 2.0, 75), 0.5f32.powf(0.75)));
+        assert!(close(zoom_factor(4.0, 2.0, 100), 2.0), "1 follows the map");
+        assert!(close(zoom_factor(4.0, 2.0, 0), 1.0), "0 holds the size");
+        assert!(close(zoom_factor(8.0, 2.0, 50), 2.0));
+        assert_eq!(zoom_factor(0.0, 2.0, 75), 1.0);
+        assert_eq!(zoom_factor(2.0, 0.0, 75), 1.0);
+        assert_eq!(zoom_factor(f32::NAN, 2.0, 75), 1.0);
+        assert_eq!(zoom_factor(f32::INFINITY, 2.0, 75), 1.0);
     }
 
     #[test]

@@ -6,14 +6,17 @@ use crate::art::SQUARE_INSETS;
 use crate::full::{self, Full};
 use crate::grid::{format_coords, map_px_from_screen, map_px_from_view};
 use crate::host::{Diag, Host, Style, TexVertex};
-use crate::icons::{art_diffuse, color, glyph_with_outline, locked_color, with_opacity};
+use crate::icons::{
+    art_diffuse, color, glyph_with_outline, locked_color, with_opacity, zoom_factor,
+};
 use crate::layout::{effective_scale, frame_position, pointer_position, Frame, Insets};
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
     BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_OUTLINE_UNITS,
-    PAD_DEADZONE, PAD_MAX_DT_MS, PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S, PLUS_OUTLINE_UNITS,
-    PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
+    ICON_REFERENCE_PX_PER_MAP_PX, PAD_DEADZONE, PAD_MAX_DT_MS, PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S,
+    PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS,
+    ROUND_INSETS,
 };
 use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
@@ -268,7 +271,9 @@ impl Overlay {
     /// (inside the radius; Chebyshev for the square frame). The icon is the
     /// client's own art (textured quads borrowed from its UI sprites, scaled
     /// so the part's larger side is the configured size: `<Icons>` `Size`
-    /// on the minimap, `<Full>` `IconSize` on the full map) or, when that
+    /// on the minimap, `<Full>` `IconSize` on the full map, grown or shrunk
+    /// with the zoom by the `ZoomCurve` power of the zoom relative to the
+    /// reference, the stock zoom 1.0 or the full map's fit) or, when that
     /// is unavailable or not wanted, the patch's glyph. Locked entries (the
     /// game's own verdict) are dimmed or hidden; exits can be hidden.
     pub fn pois(&mut self, host: &mut impl Host) {
@@ -291,12 +296,16 @@ impl Overlay {
         self.icons_last.record = true;
         let mm = host.minimap();
         let ppu = effective_scale(host.frame().ppu);
-        let size = if self.full.on {
-            self.full_cfg.icon_size
+        let (size, reference) = if self.full.on {
+            (
+                self.full_cfg.icon_size,
+                host.screen_size().map_or(0.0, full::fit_zoom),
+            )
         } else {
-            self.icons.size
+            (self.icons.size, ICON_REFERENCE_PX_PER_MAP_PX)
         };
-        let half = size as f32 * ppu;
+        let px_per_map_px = mm.u_per_map_px / mm.u_per_screen_px;
+        let half = size as f32 * ppu * zoom_factor(px_per_map_px, reference, self.icons.zoom_curve);
         let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
         let square = host.square_flag();
         // locked points blink like the game's: off for part of each period
@@ -1725,6 +1734,54 @@ pub mod tests {
     }
 
     #[test]
+    fn pois_grow_with_the_zoom_on_the_curve() {
+        // the helper's view is the stock zoom 1.0 (2 px per map px): as set
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16());
+        let height = |h: &MockHost| {
+            let (y0, y1) = h.textured[0]
+                .1
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            y1 - y0
+        };
+        o.pois(&mut h);
+        assert!((height(&h) - 8.0).abs() < 0.01);
+        // zoomed in twice: 2 ^ 0.75
+        let mut mm = h.minimap.unwrap();
+        mm.u_per_screen_px = 1.0 / 2048.0;
+        h.minimap = Some(mm);
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!((height(&h) - 8.0 * 2f32.powf(0.75)).abs() < 0.01);
+        // a curve of 0 holds the size; 1 follows the map
+        o.icons.zoom_curve = 0;
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!((height(&h) - 8.0).abs() < 0.01);
+        o.icons.zoom_curve = 100;
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!((height(&h) - 16.0).abs() < 0.01);
+        // the full map measures from its fit zoom: 500 px tall screen, fit
+        // 500/512 px per map px; at 4 px per map px (u 1/2048) the icons are
+        // (4 / fit) ^ 0.75 of the full map's own size
+        o.icons.zoom_curve = 75;
+        o.full.on = true;
+        o.full_cfg.icon_size = 4;
+        h.screen = Some((1000.0, 500.0));
+        h.textured.clear();
+        o.pois(&mut h);
+        let fit: f32 = 500.0 / 512.0;
+        assert!((height(&h) - 8.0 * (4.0 / fit).powf(0.75)).abs() < 0.01);
+        // no screen size yet: the size as set
+        h.screen = None;
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!((height(&h) - 8.0).abs() < 0.01);
+    }
+
+    #[test]
     fn pois_take_the_full_maps_own_size_while_it_is_on() {
         let (mut o, mut h) = with_icons();
         h.icon_art.insert(0x0c, art16());
@@ -1732,7 +1789,8 @@ pub mod tests {
         o.icons.size = 4;
         o.pois(&mut h);
         let span = |v: &[TexVertex]| {
-            v.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)))
+            v.iter()
+                .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)))
         };
         let (y0, y1) = span(&h.textured[0].1);
         assert!((y1 - y0 - 8.0).abs() < 0.01, "the minimap's size: 4 units");

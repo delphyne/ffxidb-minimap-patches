@@ -97,6 +97,12 @@ pub mod pad {
     pub const DEFAULT_HOLD_BUTTON: u16 = 0x0200;
 }
 
+/// The minimap's zoom the point-of-interest size is relative to: screen
+/// px per map px at the stock `Zoom` setting's 1.0 (`+0x18 = (1/512 /
+/// zoom) * 0.5`, so 2 px per map px). On the full map the reference is
+/// the fit zoom (`full zoom 100`).
+pub const ICON_REFERENCE_PX_PER_MAP_PX: f32 = 2.0;
+
 /// The full-screen map on the gamepad: the left stick pans, the right
 /// stick's vertical axis zooms, both after a radial dead zone (fraction of
 /// full deflection, rescaled so the edge of the zone is zero).

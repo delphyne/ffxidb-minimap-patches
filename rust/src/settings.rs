@@ -4,7 +4,10 @@
 //! what the file reader/writer and the commands need from each.
 
 use crate::offsets::DEFAULT_FONT;
-use crate::parse::{fmt_hex8, ieq, parse_bool, parse_color, parse_hex, parse_sint, parse_uint};
+use crate::parse::{
+    fmt_hex8, fmt_hundredths, ieq, parse_bool, parse_color, parse_hex, parse_hundredths,
+    parse_sint, parse_uint,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VAlign {
@@ -319,7 +322,7 @@ impl Block for Track {
 // ---------------------------------------------------------------------------
 // <Icons>: the game's map points of interest on the minimap
 
-pub const ICONS_KEYS: [&str; 7] = [
+pub const ICONS_KEYS: [&str; 8] = [
     "Enabled",
     "Size",
     "ShowLocked",
@@ -327,6 +330,7 @@ pub const ICONS_KEYS: [&str; 7] = [
     "Style",
     "Opacity",
     "Blink",
+    "ZoomCurve",
 ];
 pub const I_ENABLED: usize = 0;
 pub const I_SIZE: usize = 1;
@@ -335,6 +339,10 @@ pub const I_SHOWEXITS: usize = 3;
 pub const I_STYLE: usize = 4;
 pub const I_OPACITY: usize = 5;
 pub const I_BLINK: usize = 6;
+pub const I_ZOOM_CURVE: usize = 7;
+/// The largest `ZoomCurve`, hundredths (4: icons grow with the fourth
+/// power of the zoom).
+pub const MAX_ZOOM_CURVE: u32 = 400;
 
 /// What the icons are drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,6 +387,11 @@ pub struct Icons {
     pub opacity: u32,
     /// Blink the locked points, as the game's map does.
     pub blink: bool,
+    /// How the size follows the zoom: icons are `size × (zoom /
+    /// reference) ^ curve`, the curve in hundredths (75 = 0.75, 0 = the
+    /// size at every zoom); the reference is the stock zoom 1.0 on the
+    /// minimap and the fit zoom on the full map.
+    pub zoom_curve: u32,
 }
 
 impl Default for Icons {
@@ -391,6 +404,7 @@ impl Default for Icons {
             style: IconStyle::Game,
             opacity: 100,
             blink: true,
+            zoom_curve: 75,
         }
     }
 }
@@ -426,6 +440,13 @@ impl Block for Icons {
                 self.opacity = v;
             }
             I_BLINK => self.blink = parse_bool(value).ok_or(BadValue)?,
+            I_ZOOM_CURVE => {
+                let v = parse_hundredths(value).ok_or(BadValue)?;
+                if v > MAX_ZOOM_CURVE {
+                    return Err(BadValue);
+                }
+                self.zoom_curve = v;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -441,6 +462,7 @@ impl Block for Icons {
             I_STYLE => self.style.name().to_string(),
             I_OPACITY => self.opacity.to_string(),
             I_BLINK => b(self.blink),
+            I_ZOOM_CURVE => fmt_hundredths(self.zoom_curve),
             _ => String::new(),
         }
     }
@@ -784,6 +806,7 @@ mod tests {
         u.set(I_STYLE, b"GLYPH").unwrap();
         u.set(I_OPACITY, b"70").unwrap();
         u.set(I_BLINK, b"off").unwrap();
+        u.set(I_ZOOM_CURVE, b"1.5").unwrap();
         assert_eq!(
             u,
             Icons {
@@ -794,8 +817,12 @@ mod tests {
                 style: IconStyle::Glyph,
                 opacity: 70,
                 blink: false,
+                zoom_curve: 150,
             }
         );
+        assert_eq!(i.zoom_curve, 75);
+        assert_eq!(i.format(I_ZOOM_CURVE), "0.75");
+        assert_eq!(Icons::find_key(b"zoomcurve"), Some(I_ZOOM_CURVE));
         let mut v = Icons::default();
         for k in 0..ICONS_KEYS.len() {
             v.set(k, u.format(k).as_bytes()).unwrap();
@@ -812,6 +839,9 @@ mod tests {
         assert!(i.set(I_ENABLED, b"maybe").is_err());
         assert!(i.set(I_STYLE, b"png").is_err());
         assert!(i.set(I_OPACITY, b"101").is_err());
+        assert!(i.set(I_ZOOM_CURVE, b"4.01").is_err());
+        assert!(i.set(I_ZOOM_CURVE, b"-1").is_err());
+        assert!(i.set(I_ZOOM_CURVE, b"curve").is_err());
         assert!(i.set(9, b"x").is_err());
         assert_eq!(i, Icons::default());
     }

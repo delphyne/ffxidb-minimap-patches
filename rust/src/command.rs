@@ -10,8 +10,8 @@ use crate::mapcal::{Outcome, Sample};
 use crate::overlay::Overlay;
 use crate::parse::{ieq, parse_bool, parse_cell, parse_hex, parse_uint};
 use crate::settings::{
-    Block, Coords, Full, Icons, Track, FULL_KEYS, F_HOLD_BUTTON, F_ZOOM, ICONS_KEYS, I_ENABLED, KEYS, TRACK_KEYS,
-    T_ENABLED,
+    Block, Coords, Full, Icons, Track, FULL_KEYS, F_HOLD_BUTTON, F_ZOOM, ICONS_KEYS, I_ENABLED,
+    KEYS, TRACK_KEYS, T_ENABLED,
 };
 
 /// Longest joined value accepted (the cave's buffer size, kept for parity).
@@ -34,7 +34,7 @@ pub const MSG_TRACK_HEADER: &str = "FFXIDB track (wide-scan marker):";
 pub const MSG_TRACK_UNKNOWN: &str = "FFXIDB: track usage: 'track' lists, 'track on|off' toggles, 'track <setting> [<value>]' with enabled, color, size; 'track debug'.";
 pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
 pub const MSG_ICONS_HEADER: &str = "FFXIDB icons (map points of interest):";
-pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style, opacity, blink; 'icons debug'.";
+pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style, opacity, blink, zoomcurve; 'icons debug'.";
 pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
 pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, decimal or 0x.., 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full opacity <percent|minimap>' (saved), 'full holdbutton <xinput button|none>' (saved; the sticks pan and zoom only while it is held, rb by default), 'full iconsize <2..32>' (saved; the points of interest's size on the full map), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
 pub const MSG_KEYS_ON: &str =
