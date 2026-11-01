@@ -48,7 +48,9 @@ enabled):
 - **Full-screen map** — `//ffxidb full` (or `fs`) toggles the minimap into
   a full-screen map drawn over everything else: the same renderer, so the
   map image, entity dots, hover labels, ranges, the tracking marker and the
-  points of interest all come along, without the ring or mask. Drag with
+  points of interest all come along, without the ring or mask, and the
+  screen outside the map image shows the game (the stock renderer fills
+  it with black; the full map makes that border transparent). Drag with
   the mouse to pan, use the wheel to zoom about the pointer; `full zoom+`
   / `zoom-` and `full center` do the same from the keyboard (bind them
   with Windower's `bind`). It opens showing the whole map; `full zoom

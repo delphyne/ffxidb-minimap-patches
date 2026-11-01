@@ -209,6 +209,7 @@ pub mod device {
     pub const TSS_ALPHAOP: u32 = 4;
     pub const TSS_ALPHAARG1: u32 = 5;
     pub const TSS_ALPHAARG2: u32 = 6;
+    pub const TSS_BORDERCOLOR: u32 = 15; // D3D8: the colour sampled outside 0..1 under D3DTADDRESS_BORDER
     pub const TOP_SELECTARG1: u32 = 2;
     pub const TOP_MODULATE: u32 = 4;
     pub const TOP_MODULATE2X: u32 = 5; // what the game's sprite draw uses (`FUN_0bdff300`): 0x80 = neutral

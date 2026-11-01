@@ -331,6 +331,20 @@ clip is a square (the whole quad). Fields and formulas (RenderImpl,
 | screen size | the graphics-info object `info = [[svc]+0](svc)` with `svc = [core+4]` (the text service; LoadMapForZone gets it this way and divides `[info+0x3164]`, the back-buffer width, by `[info+0x316c]`, the UI width, for the UI scale); the height is taken from `[info+0x3168]` (**assumed**; `full debug` prints `info+0x3160..+0x3174`). A first build read these off the core context and got nothing, so the map never resized (2026-10-29) | |
 | player marker | drawn last, at the frame's centre computed from `+0x00`/`+0x04` + `ppu * frame/2`, rotated by the player entity's heading (`+0x18`), scaled by `ppu` | the frame-texture bind (`tramp_frame`, after the frame quad's vertices and before the marker) moves `+0x00`/`+0x04` by `-pan * z` so the marker lands on the player; the render tail writes the view back |
 
+RenderImpl samples the map texture with `D3DTADDRESS_BORDER` on both
+axes and an opaque black border colour (`SetTextureStageState(0, 13/14,
+4)` and `(0, 15, 0xff000000)` at `10070fcd..10070ff3`), and takes the
+quad's alpha from the diffuse alone (stage 0 `ALPHAOP = SELECTARG1`,
+`ALPHAARG1 = DIFFUSE`; stage 1 modulates it by the mask), so the quad
+outside the 512 px image is solid black. While the full map is on, the
+mask bind (`engine.rs` `full_map_blend`, the last call before the quad
+is drawn) sets stage 0's `ALPHAOP` to `MODULATE` with `ALPHAARG2 =
+TEXTURE` and the border colour to `0`: the image keeps the opacity byte
+and the border is transparent, so the game shows through. Nothing is
+restored: the dot drawer re-sets the alpha op before the frame quad and
+RenderImpl sets every state again next frame. The frame quad (FVF
+`0x104`, no diffuse) is drawn with the dot drawer's states.
+
 The view opens centred on the map image (pan = map centre − player, so
 at the fit zoom the whole map sits top-to-bottom, centred horizontally);
 `full center` returns there, `full player` centres the player. The stock

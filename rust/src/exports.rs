@@ -160,6 +160,9 @@ extern "system" fn sprite_texture(this: u32, which: u32) -> u32 {
     let stock = engine::stock_texture(this, which);
     with_state(this, stock, |ov, host| {
         ov.frame_bind(host, which);
+        if ov.full.on {
+            host.full_map_blend(which);
+        }
         host.texture_override(which, ov.full.on).unwrap_or(stock)
     })
 }

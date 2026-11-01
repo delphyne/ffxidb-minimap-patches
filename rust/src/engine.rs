@@ -345,6 +345,32 @@ impl<'a> RealHost<'a> {
         }
     }
 
+    /// The map quad's blend while the full map is on, set at the mask bind
+    /// (the last call before RenderImpl draws the quad, after its own stage
+    /// setup). The stock setup samples the map texture with a border
+    /// address mode and an opaque black border colour, and takes the
+    /// quad's alpha from the diffuse alone, so the quad outside the map
+    /// image comes out solid black. The border colour is made transparent
+    /// and stage 0's alpha op modulates the diffuse by the texture, so the
+    /// image keeps the opacity byte and the rest of the quad shows the game.
+    /// Nothing to restore: the dot drawer re-sets the alpha op before the
+    /// frame quad, and RenderImpl sets every state again next frame.
+    pub fn full_map_blend(&self, which: u32) {
+        if which != api::TEX_MASK {
+            return;
+        }
+        let dev = rd32(self.this + fld::DEVICE);
+        if dev == 0 {
+            return;
+        }
+        unsafe {
+            let stage = at!(Std4, vslot(dev, device::SET_STAGE_STATE));
+            stage(dev, 0, device::TSS_ALPHAOP, device::TOP_MODULATE);
+            stage(dev, 0, device::TSS_ALPHAARG2, device::TA_TEXTURE);
+            stage(dev, 0, device::TSS_BORDERCOLOR, 0);
+        }
+    }
+
     // --- settings file -----------------------------------------------------
 
     /// Append the patch's blocks under `global` with the plugin's TinyXML.
