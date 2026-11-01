@@ -415,8 +415,16 @@ impl Overlay {
         }
         self.pad_tick(host);
         if self.full.on {
-            self.stick_tick(host);
-            self.apply_full(host);
+            if host.map_loaded() {
+                self.stick_tick(host);
+                self.apply_full(host);
+            } else {
+                // zoned into an area without a map: RenderImpl draws
+                // nothing, so close rather than keep an invisible screen
+                // that still owns the mouse and the gamepad
+                host.print(crate::command::MSG_NO_MAP);
+                self.full_exit(host);
+            }
         }
         self.map_open = false;
         if self.coords.hide_on_map || self.coords.follow_on_map {
@@ -536,6 +544,12 @@ impl Overlay {
     /// `//ffxidb full on`: save the stock view, take the screen.
     pub fn full_enter(&mut self, host: &mut impl Host) {
         if self.full.on {
+            return;
+        }
+        if !host.map_loaded() {
+            // RenderImpl draws nothing without a map: the full map would
+            // be an invisible screen that still owned the mouse and gamepad
+            host.print(crate::command::MSG_NO_MAP);
             return;
         }
         let stock = host.read_view();
@@ -1760,6 +1774,30 @@ pub mod tests {
         o.full_enter(&mut h);
         assert!(o.full.on && o.full.view.is_none());
         assert_eq!(h.view, stock);
+    }
+
+    #[test]
+    fn full_refuses_without_a_map_and_closes_when_the_map_goes() {
+        let (mut o, mut h) = with_full();
+        let stock = h.view;
+        h.map_loaded = false;
+        o.full_enter(&mut h);
+        assert!(!o.full.on, "nothing to show: not entered");
+        assert_eq!(h.view, stock);
+        assert!(h.captures.is_empty(), "the pad and mouse stay the game's");
+        assert_eq!(h.printed, vec![crate::command::MSG_NO_MAP]);
+        h.printed.clear();
+        // on, then zoned into an area without a map: closed on the next frame
+        h.map_loaded = true;
+        o.full_enter(&mut h);
+        assert!(o.full.on);
+        h.map_loaded = false;
+        assert!(!o.map_gate(&mut h));
+        assert!(!o.full.on);
+        assert_eq!(h.view, stock);
+        assert!(!h.square);
+        assert_eq!(h.captures, vec![true, false]);
+        assert_eq!(h.printed, vec![crate::command::MSG_NO_MAP]);
     }
 
     #[test]

@@ -67,7 +67,10 @@ enabled):
   `full cancelbutton <index>` (saved). On a gamepad the left stick pans
   and the right stick zooms, like the game's own map; while the full map
   is open the sticks are kept from the game (through its XInput call), so
-  the character stays put and the camera still. Verified in game
+  the character stays put and the camera still. In an area without a map
+  it does not open (a chat line says so), and zoning into one closes it,
+  since the renderer would draw nothing while the mouse and gamepad were
+  still held. Verified in game
   2026-10-30 up to the mouse; the key and button closing are built, not
   yet run; the sticks are built, not yet run.
 - **Map points of interest** — `//ffxidb icons on`. The icons the game's

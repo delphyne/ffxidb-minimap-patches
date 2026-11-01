@@ -43,6 +43,7 @@ pub const MSG_KEYS_OFF: &str = "FFXIDB: key events no longer printed.";
 pub const MSG_PAD_ON: &str = "FFXIDB: printing gamepad buttons as you press them; note the number of your cancel button, then 'full cancelbutton <number>'. 'full pad' again to stop.";
 pub const MSG_PAD_OFF: &str = "FFXIDB: gamepad buttons no longer printed.";
 pub const MSG_FULL_BAD: &str = "FFXIDB: invalid value for that full setting.";
+pub const MSG_NO_MAP: &str = "FFXIDB: there is no map for this area.";
 pub const MSG_NO_ART: &str = "FFXIDB: square frame art is not built into ffxidb_rs.dll (build it with FFXIDB_ART_DIR); the frame stays round.";
 
 /// Tokens after the setting name, joined with single spaces and capped.
