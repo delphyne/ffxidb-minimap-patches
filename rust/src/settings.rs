@@ -471,13 +471,14 @@ impl Block for Icons {
 // ---------------------------------------------------------------------------
 // <Full>: the full-screen map
 
-pub const FULL_KEYS: [&str; 6] = [
+pub const FULL_KEYS: [&str; 7] = [
     "Zoom",
     "CloseKey",
     "CancelButton",
     "Opacity",
     "HoldButton",
     "IconSize",
+    "Mask",
 ];
 pub const F_ZOOM: usize = 0;
 pub const F_CLOSE_KEY: usize = 1;
@@ -485,6 +486,10 @@ pub const F_CANCEL_BUTTON: usize = 2;
 pub const F_OPACITY: usize = 3;
 pub const F_HOLD_BUTTON: usize = 4;
 pub const F_ICON_SIZE: usize = 5;
+pub const F_MASK: usize = 6;
+/// The `Mask` limits, hundredths of the screen height: 0.05 to 4.
+pub const MIN_MASK: u32 = 5;
+pub const MAX_MASK: u32 = 400;
 
 /// The zoom the full-screen map opens with, screen px per map px, as a
 /// percentage of the fit (0 = fit the whole map), and the key that closes
@@ -497,7 +502,9 @@ pub const F_ICON_SIZE: usize = 5;
 /// `pad::XINPUT_BUTTONS` mask, 0 = `none`: the sticks always do; the
 /// right bumper by default), and the points of interest's size on the
 /// full map (what `<Icons>` `Size` is on the minimap, the same units and
-/// limits).
+/// limits), and the mask: the side of the square the map is seen
+/// through, as a fraction of the screen's height in hundredths (100 = the
+/// full height, 50 = half of it, centred either way), apart from the zoom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub zoom: u32,
@@ -506,6 +513,7 @@ pub struct Full {
     pub opacity: Option<u32>,
     pub hold_button: u16,
     pub icon_size: u32,
+    pub mask: u32,
 }
 
 impl Default for Full {
@@ -517,6 +525,7 @@ impl Default for Full {
             opacity: None,
             hold_button: crate::offsets::pad::DEFAULT_HOLD_BUTTON,
             icon_size: Icons::default().size,
+            mask: 100,
         }
     }
 }
@@ -587,6 +596,13 @@ impl Block for Full {
                 }
                 self.icon_size = v;
             }
+            F_MASK => {
+                let v = parse_hundredths(value).ok_or(BadValue)?;
+                if !(MIN_MASK..=MAX_MASK).contains(&v) {
+                    return Err(BadValue);
+                }
+                self.mask = v;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -609,6 +625,7 @@ impl Block for Full {
             },
             F_HOLD_BUTTON => crate::pad::xinput_button_name(self.hold_button),
             F_ICON_SIZE => self.icon_size.to_string(),
+            F_MASK => fmt_hundredths(self.mask),
             _ => String::new(),
         }
     }
@@ -905,6 +922,16 @@ mod tests {
         assert!(f.set(F_ICON_SIZE, b"1").is_err());
         assert!(f.set(F_ICON_SIZE, b"33").is_err());
         assert_eq!(f.icon_size, 12);
+        assert_eq!(f.mask, 100, "the whole height by default");
+        assert_eq!(f.format(F_MASK), "1");
+        assert_eq!(Full::find_key(b"mask"), Some(F_MASK));
+        f.set(F_MASK, b".5").unwrap();
+        assert_eq!(f.mask, 50);
+        assert_eq!(f.format(F_MASK), "0.5");
+        assert!(f.set(F_MASK, b"0").is_err());
+        assert!(f.set(F_MASK, b"4.01").is_err());
+        assert!(f.set(F_MASK, b"half").is_err());
+        assert_eq!(f.mask, 50);
         // the block round-trips through its own text
         let mut g = Full::default();
         f.set(F_OPACITY, b"0").unwrap();

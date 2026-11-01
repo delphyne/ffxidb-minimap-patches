@@ -314,7 +314,8 @@ session.
 ## The full-screen map (the stock renderer, resized)
 
 `//ffxidb full` does not draw a second map: it rewrites the stock view
-fields every frame so RenderImpl's own map quad covers the screen
+fields every frame so RenderImpl's own map quad is a centred square on
+the screen's height, or the `<Full>` `Mask` fraction of it
 (`rust/src/full.rs`, `Overlay::apply_full` from the `map_gate` hook at
 RenderImpl's start), binds a 1×1 white mask and a 1×1 transparent frame
 through the existing texture hooks, and sets the square flag so the dot
@@ -323,8 +324,8 @@ clip is a square (the whole quad). Fields and formulas (RenderImpl,
 
 | what | where | the full map writes |
 |---|---|---|
-| frame quad top-left | `+0x00`/`+0x04` | centred: `W/2 - frameW*ppu/2`, `H/2 - frameH*ppu/2` |
-| pixels per unit | `+0x08` | **unchanged** (the stock renderer sizes every dot, label and the marker by it; a first version raised it and blew them up 7×); instead the map quad size `+0x24`/`+0x28` and the frame size `+0xa0`/`+0xa4` are set to `max(W, H) / ppu` units so the map quad spans the larger side (a version that set only `+0x24` drew a 3840 × 280 px strip, 2026-10-29) |
+| frame quad top-left | `+0x00`/`+0x04` | centred: `W/2 - side/2`, `H/2 - side/2` with `side = H * Mask` (the `<Full>` `Mask` setting, 1 = the screen's height; 0.5 = half of it; the dot clip, Chebyshev with the square flag, is the quad) |
+| pixels per unit | `+0x08` | **unchanged** (the stock renderer sizes every dot, label and the marker by it; a first version raised it and blew them up 7×); instead the map quad size `+0x24`/`+0x28` and the frame size `+0xa0`/`+0xa4` are set to `side / ppu` units (a version that set only `+0x24` drew a 3840 × 280 px strip, 2026-10-29; until 2026-11-01 `side` was `max(W, H)`, the whole screen, with the black border filling the strips the image did not) |
 | texture u per screen px | `+0x18` (stock: `(1/512 / zoom) * 0.5`) | `1 / (512 * z)`, `z` = screen px per map px; fit = `min(W, H) / 512` |
 | centre | `+0x1c`/`+0x20` | `W/2`, `H/2` |
 | view centre (texture units) | `+0xa8`/`+0xac`, stored by RenderImpl at `10070c65`/`10070c6e` as `mapPos * +0x14` | the `pan` hook (`cave_pan`, jmp at `0x10070c76`, displaced `mov eax,[eax]; call [eax+0xc8]`) adds `pan * +0x14` right after the store; the map quad's UV window and every dot use the shifted value |

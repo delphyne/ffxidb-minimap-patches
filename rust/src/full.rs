@@ -1,5 +1,6 @@
-//! The full-screen map: the stock minimap grown to cover the screen, with a
-//! solid mask and no frame, panned by dragging and zoomed with the wheel.
+//! The full-screen map: the stock minimap grown to a square on the
+//! screen's height (or a fraction of it, the mask size), with a solid mask
+//! and no frame, panned by dragging and zoomed with the wheel.
 //! Everything the stock renderer draws (map, dots, labels, ranges) comes
 //! along for free; the patch only rewrites the view fields every frame,
 //! shifts the view centre by the pan (the `pan` hook, right after
@@ -60,15 +61,17 @@ pub fn fit_zoom(screen: (f32, f32)) -> f32 {
     (screen.0.min(screen.1) / MAP_PX).clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
-/// The view for a screen at the stock pixels per unit: the map quad covers
-/// the screen's larger side (its diameter in units grown to match), the
+/// The view for a screen at the stock pixels per unit: the map quad is a
+/// centred square of `mask` times the screen's height (its diameter in
+/// units grown to match; 1 = the full height, 0.5 = half of it), the
 /// frame quad the same size and centred with it, the zoom and opacity as
-/// given.
-pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8) -> Option<View> {
-    if !(screen.0 > 0.0 && screen.1 > 0.0 && ppu > 0.0 && zoom > 0.0) {
+/// given. The mask is the window the map is seen through; the zoom is
+/// what is seen in it.
+pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8, mask: f32) -> Option<View> {
+    if !(screen.0 > 0.0 && screen.1 > 0.0 && ppu > 0.0 && zoom > 0.0 && mask > 0.0) {
         return None;
     }
-    let side = screen.0.max(screen.1);
+    let side = screen.1 * mask;
     let units = side / ppu;
     let center = (screen.0 * 0.5, screen.1 * 0.5);
     Some(View {
@@ -253,21 +256,32 @@ mod tests {
     }
 
     #[test]
-    fn geometry_covers_the_screen_at_the_stock_scale() {
-        let v = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc).unwrap();
+    fn geometry_is_a_square_on_the_height_at_the_stock_scale() {
+        let v = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc, 1.0).unwrap();
         assert_eq!(v.ppu, 2.5, "the stock pixels per unit stay");
         assert!(
-            close(v.diameter * v.ppu, 3840.0),
-            "map quad spans the larger side"
+            close(v.diameter * v.ppu, 2160.0),
+            "map quad is a square on the height"
         );
         assert_eq!(v.frame, (v.diameter, v.diameter));
         assert_eq!(v.map_h, v.diameter);
         assert_eq!(v.center, (1920.0, 1080.0));
-        assert!(close(v.left, 0.0) && close(v.top, 1080.0 - 1920.0));
+        assert!(close(v.left, 1920.0 - 1080.0) && close(v.top, 0.0));
         assert!(close(v.u_per_screen_px, 1.0 / 2048.0));
         assert_eq!(v.opacity, 0xcc);
-        assert_eq!(geometry((0.0, 100.0), 2.5, 4.0, 0xff), None);
-        assert_eq!(geometry((100.0, 100.0), 0.0, 4.0, 0xff), None);
+        // half the height, still centred, the zoom untouched
+        let h = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc, 0.5).unwrap();
+        assert!(close(h.diameter * h.ppu, 1080.0));
+        assert_eq!(h.frame, (h.diameter, h.diameter));
+        assert_eq!(h.center, v.center);
+        assert!(close(h.left, 1920.0 - 540.0) && close(h.top, 540.0));
+        assert_eq!(h.u_per_screen_px, v.u_per_screen_px);
+        // above 1 it can cover a wide screen again
+        let w = geometry((3840.0, 2160.0), 2.5, 4.0, 0xcc, 3840.0 / 2160.0).unwrap();
+        assert!(close(w.diameter * w.ppu, 3840.0) && close(w.left, 0.0));
+        assert_eq!(geometry((0.0, 100.0), 2.5, 4.0, 0xff, 1.0), None);
+        assert_eq!(geometry((100.0, 100.0), 0.0, 4.0, 0xff, 1.0), None);
+        assert_eq!(geometry((100.0, 100.0), 2.5, 4.0, 0xff, 0.0), None);
     }
 
     #[test]
@@ -286,7 +300,7 @@ mod tests {
     fn full() -> Full {
         let mut f = Full::default();
         f.enter(View::default(), false, Some((1000.0, 500.0)), 0.0, None);
-        f.view = geometry((1000.0, 500.0), 1.0, f.zoom, 0xff);
+        f.view = geometry((1000.0, 500.0), 1.0, f.zoom, 0xff, 1.0);
         f
     }
 

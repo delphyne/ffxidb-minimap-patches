@@ -529,9 +529,9 @@ impl Overlay {
         }
     }
 
-    /// Rewrite the stock view for this frame: the map quad covers the
-    /// screen, centred, at the session zoom; the square flag makes the dot
-    /// clip a square (the whole quad).
+    /// Rewrite the stock view for this frame: the map quad is a centred
+    /// square of the `Mask` fraction of the screen's height, at the session
+    /// zoom; the square flag makes the dot clip a square (the whole quad).
     fn apply_full(&mut self, host: &mut impl Host) {
         let Some(screen) = host.screen_size() else {
             return;
@@ -542,7 +542,8 @@ impl Overlay {
             Some(pct) => full::opacity_byte(pct),
             None => host.read_view().opacity,
         };
-        if let Some(v) = full::geometry(screen, ppu, self.full.zoom, opacity) {
+        let mask = self.full_cfg.mask as f32 / 100.0;
+        if let Some(v) = full::geometry(screen, ppu, self.full.zoom, opacity, mask) {
             host.set_view(&v);
             host.set_square_flag(true);
             self.full.view = Some(v);
@@ -1847,9 +1848,10 @@ pub mod tests {
         assert_eq!(v.center, (500.0, 250.0));
         assert_eq!(v.ppu, 1.0, "the stock scale stays");
         assert!(
-            (v.diameter * v.ppu - 1000.0).abs() < 1e-3,
-            "the quad grows in units"
+            (v.diameter * v.ppu - 500.0).abs() < 1e-3,
+            "the quad grows in units to a square on the height"
         );
+        assert!((v.left - 250.0).abs() < 1e-3 && v.top.abs() < 1e-3);
         assert_eq!(
             o.full.pan,
             (256.0 - 300.6, 256.0 - 180.2),
@@ -1880,6 +1882,30 @@ pub mod tests {
         o.full_enter(&mut h);
         assert!(o.full.on && o.full.view.is_none());
         assert_eq!(h.view, stock);
+    }
+
+    #[test]
+    fn full_mask_sizes_the_quad_apart_from_the_zoom() {
+        let (mut o, mut h) = with_full();
+        o.full_cfg.mask = 50;
+        o.full_enter(&mut h);
+        let z = o.full.zoom;
+        let v = h.view;
+        assert!((v.diameter * v.ppu - 250.0).abs() < 1e-3, "half the height");
+        assert_eq!(v.frame, (v.diameter, v.diameter));
+        assert_eq!(v.center, (500.0, 250.0), "still centred");
+        assert!((v.left - 375.0).abs() < 1e-3 && (v.top - 125.0).abs() < 1e-3);
+        assert!(
+            (o.full.zoom - 500.0 / 512.0).abs() < 1e-4,
+            "the fit is the screen's, not the mask's"
+        );
+        assert!((v.u_per_screen_px - 1.0 / (512.0 * z)).abs() < 1e-9);
+        // changed while on: the next frame takes it
+        o.full_cfg.mask = 200;
+        o.map_gate(&mut h);
+        assert!((h.view.diameter * h.view.ppu - 1000.0).abs() < 1e-3);
+        assert_eq!(o.full.zoom, z, "the zoom is untouched");
+        o.full_exit(&mut h);
     }
 
     #[test]

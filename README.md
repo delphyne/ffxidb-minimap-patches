@@ -48,13 +48,18 @@ enabled):
 - **Full-screen map** — `//ffxidb full` (or `fs`) toggles the minimap into
   a full-screen map drawn over everything else: the same renderer, so the
   map image, entity dots, hover labels, ranges, the tracking marker and the
-  points of interest all come along, without the ring or mask, and the
-  screen outside the map image shows the game (the stock renderer fills
-  it with black; the full map makes that border transparent). Drag with
+  points of interest all come along, without the ring, and the screen
+  outside the map image shows the game (the stock renderer fills it with
+  black; the full map makes that border transparent). The map is seen
+  through a centred square the height of the screen; `full mask
+  <fraction>` (saved, default 1) shrinks that window apart from the
+  zoom, `0.5` being a square half the screen's height, still centred,
+  and values above 1 can cover a wide screen again. Drag with
   the mouse to pan, use the wheel to zoom about the pointer; `full zoom+`
   / `zoom-` and `full center` do the same from the keyboard (bind them
-  with Windower's `bind`). It opens showing the whole map; `full zoom
-  <percent of fit>` sets the opening zoom and persists as a `<Full>` block.
+  with Windower's `bind`). It opens showing the whole map (the fit is the
+  screen's smaller side, whatever the mask); `full zoom <percent of fit>`
+  sets the opening zoom and persists as a `<Full>` block.
   `full opacity <percent>` gives the full map an opacity of its own (the
   map and frame quads' alpha, what the stock `opacity` sets for the
   minimap); `full opacity minimap` (the default) leaves it at whatever the
