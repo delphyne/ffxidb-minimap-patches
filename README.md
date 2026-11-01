@@ -66,10 +66,15 @@ enabled):
   closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
   vtable slot is repointed for this), and so can a gamepad button: run
   `full pad`, press your cancel button, note the index it prints, then
-  `full cancelbutton <index>` (saved). On a gamepad the left stick pans
-  and the right stick zooms, like the game's own map; while the full map
-  is open the sticks are kept from the game (through its XInput call), so
-  the character stays put and the camera still. In an area without a map
+  `full cancelbutton <index>` (saved). On a gamepad, while the right
+  bumper is held, the left stick pans and the right stick zooms, like the
+  game's own map, and the sticks and the bumper are kept from the game
+  (through its XInput call) so the character stays put and the camera
+  still; with the bumper up the sticks reach the game as usual. `full
+  holdbutton <button|none>` picks the chord button (saved; `rb`, `lb`,
+  `a`, `b`, `x`, `y`, `start`, `back`, `lthumb`, `rthumb`, `dpadup`,
+  `dpaddown`, `dpadleft`, `dpadright`, or `none` to have the sticks work
+  the map whenever it is open). In an area without a map
   it does not open (a chat line says so), and zoning into one closes it,
   since the renderer would draw nothing while the mouse and gamepad were
   still held. Verified in game

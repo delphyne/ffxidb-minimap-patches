@@ -178,6 +178,51 @@ mod stick_tests {
     }
 }
 
+/// The raw XInput buttons (`XINPUT_GAMEPAD_*` bits of `wButtons`) by the
+/// names the `full holdbutton` setting takes. The triggers are not
+/// buttons in XInput (they are analogue bytes) and are not here.
+pub const XINPUT_BUTTONS: [(&str, u16); 14] = [
+    ("dpadup", 0x0001),
+    ("dpaddown", 0x0002),
+    ("dpadleft", 0x0004),
+    ("dpadright", 0x0008),
+    ("start", 0x0010),
+    ("back", 0x0020),
+    ("lthumb", 0x0040),
+    ("rthumb", 0x0080),
+    ("lb", 0x0100),
+    ("rb", 0x0200),
+    ("a", 0x1000),
+    ("b", 0x2000),
+    ("x", 0x4000),
+    ("y", 0x8000),
+];
+
+/// The raw XInput button mask for `name` (case-insensitive; `none` is 0),
+/// or None for an unknown name.
+pub fn xinput_button(name: &[u8]) -> Option<u16> {
+    let lower = name.to_ascii_lowercase();
+    if lower == b"none" || lower == b"off" {
+        return Some(0);
+    }
+    XINPUT_BUTTONS
+        .iter()
+        .find(|(n, _)| n.as_bytes() == lower.as_slice())
+        .map(|(_, m)| *m)
+}
+
+/// The name of a single-button `mask` (`none` for 0), or its hex for a
+/// combination or an unknown bit.
+pub fn xinput_button_name(mask: u16) -> String {
+    if mask == 0 {
+        return "none".to_string();
+    }
+    match XINPUT_BUTTONS.iter().find(|(_, m)| *m == mask) {
+        Some((n, _)) => n.to_string(),
+        None => format!("{mask:#06x}"),
+    }
+}
+
 /// The bit indexes set in `mask`, for messages.
 pub fn bits(mask: u64) -> Vec<u32> {
     (0..64).filter(|b| mask & (1u64 << b) != 0).collect()
@@ -223,6 +268,29 @@ mod tests {
             "disagreeing pointers"
         );
         assert_eq!(resolve(&[]), None);
+    }
+
+    #[test]
+    fn xinput_button_names_round_trip() {
+        assert_eq!(xinput_button(b"rb"), Some(0x0200));
+        assert_eq!(xinput_button(b"RB"), Some(0x0200));
+        assert_eq!(xinput_button(b"LB"), Some(0x0100));
+        assert_eq!(xinput_button(b"none"), Some(0));
+        assert_eq!(xinput_button(b"Off"), Some(0));
+        assert_eq!(xinput_button(b"lt"), None, "the triggers are not buttons");
+        assert_eq!(xinput_button(b""), None);
+        assert_eq!(xinput_button_name(0), "none");
+        assert_eq!(xinput_button_name(0x0200), "rb");
+        assert_eq!(xinput_button_name(0x0300), "0x0300", "a combination");
+        for (n, m) in XINPUT_BUTTONS {
+            assert_eq!(xinput_button(n.as_bytes()), Some(m));
+            assert_eq!(xinput_button_name(m), n);
+            assert_eq!(m.count_ones(), 1);
+        }
+        assert_eq!(
+            xinput_button_name(crate::offsets::pad::DEFAULT_HOLD_BUTTON),
+            "rb"
+        );
     }
 
     #[test]

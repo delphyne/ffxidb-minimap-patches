@@ -478,6 +478,9 @@ impl Overlay {
     /// Once a frame with the full map on: the left stick pans it and the
     /// right stick's vertical axis zooms it about the screen centre, both
     /// scaled by the time since the last frame (like the game's own map).
+    /// With a hold button set, only while it is down (the sticks are the
+    /// game's otherwise); the button is seen through the XInput intercept
+    /// alone, so without it the sticks are left alone.
     fn stick_tick(&mut self, host: &mut impl Host) {
         let now = host.now_ms();
         let dt = match self.stick_ms {
@@ -485,6 +488,10 @@ impl Overlay {
             None => 0,
         };
         self.stick_ms = Some(now);
+        let hold = self.full_cfg.hold_button;
+        if hold != 0 && host.pad_buttons().is_none_or(|b| b & hold == 0) {
+            return;
+        }
         let Some(s) = host.pad_sticks() else {
             return;
         };
@@ -562,7 +569,7 @@ impl Overlay {
         // buttons already down (the one that opened the map, say) are not presses
         self.pad_prev = host.pad_held().unwrap_or(0);
         self.stick_ms = None;
-        host.pad_capture(true);
+        host.pad_capture(true, self.full_cfg.hold_button);
     }
 
     /// `//ffxidb full off` (and unload): put the stock view back. The
@@ -576,7 +583,7 @@ impl Overlay {
             }
             host.set_view(&v);
             host.set_square_flag(square);
-            host.pad_capture(false);
+            host.pad_capture(false, self.full_cfg.hold_button);
         }
         self.stick_ms = None;
     }
@@ -831,8 +838,11 @@ pub mod tests {
         pub poi_queries: Vec<(u16, u32)>,
         pub pad: Option<u64>,
         pub sticks: Option<[f32; 4]>,
+        pub buttons: Option<u16>,
         /// every `pad_capture` call
         pub captures: Vec<bool>,
+        /// the hold mask of the last `pad_capture` call
+        pub hold: Option<u16>,
         /// the client's icon art by icon id
         pub icon_art: std::collections::HashMap<u8, crate::sprites::IconArt>,
         pub textured: Vec<(u32, Vec<TexVertex>)>,
@@ -951,8 +961,12 @@ pub mod tests {
         fn pad_sticks(&mut self) -> Option<[f32; 4]> {
             self.sticks
         }
-        fn pad_capture(&mut self, on: bool) {
+        fn pad_buttons(&mut self) -> Option<u16> {
+            self.buttons
+        }
+        fn pad_capture(&mut self, on: bool, hold: u16) {
             self.captures.push(on);
+            self.hold = Some(hold);
         }
         fn settings_get_bool(&self, key: &str) -> bool {
             *self.bools.get(key).unwrap_or(&false)
@@ -1903,12 +1917,14 @@ pub mod tests {
     #[test]
     fn sticks_pan_and_zoom_the_full_map_and_are_captured_while_it_is_on() {
         let (mut o, mut h) = with_full();
+        o.full_cfg.hold_button = 0;
         h.now_ms = 5000;
         h.sticks = Some([1.0, 0.0, 0.0, 0.0]);
         o.map_gate(&mut h);
         assert!(h.captures.is_empty(), "off: the pad is the game's");
         o.full_enter(&mut h);
         assert_eq!(h.captures, vec![true]);
+        assert_eq!(h.hold, Some(0));
         let z = o.full.zoom;
         let pan = o.full.pan;
         o.map_gate(&mut h);
@@ -1960,6 +1976,40 @@ pub mod tests {
         assert_eq!(o.stick_ms, None);
         o.full_exit(&mut h);
         assert_eq!(h.captures.len(), 2, "already off: not repeated");
+    }
+
+    #[test]
+    fn sticks_work_only_behind_the_hold_button_when_one_is_set() {
+        let (mut o, mut h) = with_full();
+        assert_eq!(o.full_cfg.hold_button, 0x0200, "rb by default");
+        h.now_ms = 5000;
+        h.sticks = Some([1.0, 0.0, 0.0, 1.0]);
+        o.full_enter(&mut h);
+        assert_eq!(h.hold, Some(0x0200), "the intercept is told the chord");
+        o.map_gate(&mut h);
+        let (z, pan) = (o.full.zoom, o.full.pan);
+        // no intercept (a DirectInput pad): the button cannot be seen, so
+        // the sticks are left to the game
+        h.buttons = None;
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert_eq!((o.full.zoom, o.full.pan), (z, pan));
+        // the button up: the sticks are the game's
+        h.buttons = Some(0x1000);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert_eq!((o.full.zoom, o.full.pan), (z, pan));
+        // the button down: they pan and zoom, timed from the last frame
+        h.buttons = Some(0x1200);
+        h.now_ms += 100;
+        o.map_gate(&mut h);
+        assert!((o.full.pan.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert!((o.full.zoom - z * PAD_ZOOM_PER_S.powf(0.1)).abs() < 1e-3);
+        // a changed chord reaches the intercept at the next capture call
+        o.full_exit(&mut h);
+        o.full_cfg.hold_button = 0x0100;
+        o.full_enter(&mut h);
+        assert_eq!(h.hold, Some(0x0100));
     }
 
     #[test]

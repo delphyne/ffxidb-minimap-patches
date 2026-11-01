@@ -873,12 +873,17 @@ impl Host for RealHost<'_> {
         self.glue.pad.sticks(&RealMem)
     }
 
-    fn pad_capture(&mut self, on: bool) {
+    fn pad_buttons(&mut self) -> Option<u16> {
+        crate::xhook::buttons()
+    }
+
+    fn pad_capture(&mut self, on: bool, hold: u16) {
         if on && self.pad_init() {
             if let Some(slot) = self.glue.pad.xinput_slot {
                 unsafe { crate::xhook::install(slot) };
             }
         }
+        crate::xhook::set_hold(hold);
         crate::xhook::set_capture(on);
     }
 

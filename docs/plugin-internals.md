@@ -422,8 +422,16 @@ stick and zooms with the right, so the full map does too
 `PAD_PAN_PX_PER_S` screen px per second at full deflection, right stick's
 vertical axis = zoom by `PAD_ZOOM_PER_S` per second about the screen
 centre, a radial dead zone of `PAD_DEADZONE`, frame time from
-`GetTickCount` capped at `PAD_MAX_DT_MS`). The sticks are read, and kept
-from the game, through its XInput call: the pad poll (`0bce5a40`) gets the
+`GetTickCount` capped at `PAD_MAX_DT_MS`), but only as a chord: while the
+`<Full>` `HoldButton` (a raw XInput `wButtons` bit, `pad::XINPUT_BUTTONS`
+by name, the right bumper by default, `none` = always) is down. The
+intercept (`xhook::filter`) then zeroes the thumbs and clears the hold
+button's bit in the state the game sees; with the button up it changes
+nothing, so the sticks walk and turn as usual under the open map. The
+button is only visible through the intercept, so with a DirectInput pad
+(no XInput wrapper) and a hold button set the sticks are left alone.
+`full holdbutton` while the map is open re-applies the chord at once.
+The sticks are read, and kept from the game, through its XInput call: the pad poll (`0bce5a40`) gets the
 pad from the game's own XInput wrapper (`xinputdll.dll`, loaded by
 `0bce8e10`, which `GetProcAddress`es `XInputGetState_`, `XInputSetState_`
 and `XInputEnable_` into `.data 0c136550..58`) via the thunk `0bce8ea0`:

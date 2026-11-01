@@ -265,11 +265,13 @@ fn full(host: &mut RealHost, ov: &Overlay) {
     ));
     let t = crate::xhook::thumbs().unwrap_or([0; 4]);
     host.print(&format!(
-        "fu dbg: xinput slot installed capturing seen lx ly rx ry: {}",
+        "fu dbg: xinput slot installed capturing hold buttons seen lx ly rx ry: {}",
         line(&[
             xslot,
             crate::xhook::installed() as u32,
             crate::xhook::capturing() as u32,
+            crate::xhook::hold() as u32,
+            crate::xhook::buttons().unwrap_or(0) as u32,
             crate::xhook::thumbs().is_some() as u32,
             t[0] as i32 as u32,
             t[1] as i32 as u32,

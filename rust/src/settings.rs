@@ -449,11 +449,18 @@ impl Block for Icons {
 // ---------------------------------------------------------------------------
 // <Full>: the full-screen map
 
-pub const FULL_KEYS: [&str; 4] = ["Zoom", "CloseKey", "CancelButton", "Opacity"];
+pub const FULL_KEYS: [&str; 5] = [
+    "Zoom",
+    "CloseKey",
+    "CancelButton",
+    "Opacity",
+    "HoldButton",
+];
 pub const F_ZOOM: usize = 0;
 pub const F_CLOSE_KEY: usize = 1;
 pub const F_CANCEL_BUTTON: usize = 2;
 pub const F_OPACITY: usize = 3;
+pub const F_HOLD_BUTTON: usize = 4;
 
 /// The zoom the full-screen map opens with, screen px per map px, as a
 /// percentage of the fit (0 = fit the whole map), and the key that closes
@@ -461,13 +468,17 @@ pub const F_OPACITY: usize = 3;
 /// button that closes it (a logical button bit index 0..63 in the game's
 /// pad state, `NO_BUTTON` = none; `full pad` shows the indexes), and the
 /// opacity of the full map as a percentage (`None` = `minimap`: whatever
-/// the minimap's own `Opacity` is at the time, the default).
+/// the minimap's own `Opacity` is at the time, the default), and the raw
+/// XInput button the sticks pan and zoom the map behind (a
+/// `pad::XINPUT_BUTTONS` mask, 0 = `none`: the sticks always do; the
+/// right bumper by default).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub zoom: u32,
     pub close_key: u32,
     pub cancel_button: u32,
     pub opacity: Option<u32>,
+    pub hold_button: u16,
 }
 
 impl Default for Full {
@@ -477,6 +488,7 @@ impl Default for Full {
             close_key: crate::offsets::windower::DIK_ESCAPE,
             cancel_button: crate::offsets::pad::NO_BUTTON,
             opacity: None,
+            hold_button: crate::offsets::pad::DEFAULT_HOLD_BUTTON,
         }
     }
 }
@@ -537,6 +549,9 @@ impl Block for Full {
                     Some(v)
                 };
             }
+            F_HOLD_BUTTON => {
+                self.hold_button = crate::pad::xinput_button(value).ok_or(BadValue)?;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -557,6 +572,7 @@ impl Block for Full {
                 None => "minimap".to_string(),
                 Some(v) => v.to_string(),
             },
+            F_HOLD_BUTTON => crate::pad::xinput_button_name(self.hold_button),
             _ => String::new(),
         }
     }
@@ -827,6 +843,17 @@ mod tests {
         assert_eq!(f.opacity, Some(60), "a bad value leaves it alone");
         f.set(F_OPACITY, b"Minimap").unwrap();
         assert_eq!(f.opacity, None);
+        assert_eq!(f.hold_button, 0x0200, "the right bumper by default");
+        assert_eq!(f.format(F_HOLD_BUTTON), "rb");
+        assert_eq!(Full::find_key(b"holdbutton"), Some(F_HOLD_BUTTON));
+        f.set(F_HOLD_BUTTON, b"LB").unwrap();
+        assert_eq!(f.hold_button, 0x0100);
+        assert!(f.set(F_HOLD_BUTTON, b"lt").is_err());
+        assert!(f.set(F_HOLD_BUTTON, b"0x200").is_err());
+        assert_eq!(f.hold_button, 0x0100, "a bad value leaves it alone");
+        f.set(F_HOLD_BUTTON, b"none").unwrap();
+        assert_eq!(f.hold_button, 0);
+        assert_eq!(f.format(F_HOLD_BUTTON), "none");
         // the block round-trips through its own text
         let mut g = Full::default();
         f.set(F_OPACITY, b"0").unwrap();

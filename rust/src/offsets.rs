@@ -89,6 +89,12 @@ pub mod pad {
     /// XINPUT_STATE: the four i16 thumbs start here (left x, left y, right
     /// x, right y), after the packet number and the buttons/triggers.
     pub const XI_THUMB: usize = 8;
+    /// XINPUT_STATE: `wButtons`, the raw button bits (`XINPUT_GAMEPAD_*`),
+    /// after the packet number.
+    pub const XI_BUTTONS: usize = 4;
+    /// The raw XInput button the sticks pan and zoom the full map behind
+    /// by default: the right bumper (`XINPUT_GAMEPAD_RIGHT_SHOULDER`).
+    pub const DEFAULT_HOLD_BUTTON: u16 = 0x0200;
 }
 
 /// The full-screen map on the gamepad: the left stick pans, the right
