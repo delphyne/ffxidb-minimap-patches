@@ -449,18 +449,20 @@ impl Block for Icons {
 // ---------------------------------------------------------------------------
 // <Full>: the full-screen map
 
-pub const FULL_KEYS: [&str; 5] = [
+pub const FULL_KEYS: [&str; 6] = [
     "Zoom",
     "CloseKey",
     "CancelButton",
     "Opacity",
     "HoldButton",
+    "IconSize",
 ];
 pub const F_ZOOM: usize = 0;
 pub const F_CLOSE_KEY: usize = 1;
 pub const F_CANCEL_BUTTON: usize = 2;
 pub const F_OPACITY: usize = 3;
 pub const F_HOLD_BUTTON: usize = 4;
+pub const F_ICON_SIZE: usize = 5;
 
 /// The zoom the full-screen map opens with, screen px per map px, as a
 /// percentage of the fit (0 = fit the whole map), and the key that closes
@@ -471,7 +473,9 @@ pub const F_HOLD_BUTTON: usize = 4;
 /// the minimap's own `Opacity` is at the time, the default), and the raw
 /// XInput button the sticks pan and zoom the map behind (a
 /// `pad::XINPUT_BUTTONS` mask, 0 = `none`: the sticks always do; the
-/// right bumper by default).
+/// right bumper by default), and the points of interest's size on the
+/// full map (what `<Icons>` `Size` is on the minimap, the same units and
+/// limits).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub zoom: u32,
@@ -479,6 +483,7 @@ pub struct Full {
     pub cancel_button: u32,
     pub opacity: Option<u32>,
     pub hold_button: u16,
+    pub icon_size: u32,
 }
 
 impl Default for Full {
@@ -489,6 +494,7 @@ impl Default for Full {
             cancel_button: crate::offsets::pad::NO_BUTTON,
             opacity: None,
             hold_button: crate::offsets::pad::DEFAULT_HOLD_BUTTON,
+            icon_size: Icons::default().size,
         }
     }
 }
@@ -552,6 +558,13 @@ impl Block for Full {
             F_HOLD_BUTTON => {
                 self.hold_button = crate::pad::xinput_button(value).ok_or(BadValue)?;
             }
+            F_ICON_SIZE => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if !(MIN_ICON_SIZE..=MAX_ICON_SIZE).contains(&v) {
+                    return Err(BadValue);
+                }
+                self.icon_size = v;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -573,6 +586,7 @@ impl Block for Full {
                 Some(v) => v.to_string(),
             },
             F_HOLD_BUTTON => crate::pad::xinput_button_name(self.hold_button),
+            F_ICON_SIZE => self.icon_size.to_string(),
             _ => String::new(),
         }
     }
@@ -854,6 +868,13 @@ mod tests {
         f.set(F_HOLD_BUTTON, b"none").unwrap();
         assert_eq!(f.hold_button, 0);
         assert_eq!(f.format(F_HOLD_BUTTON), "none");
+        assert_eq!(f.icon_size, 5, "the minimap's default");
+        assert_eq!(Full::find_key(b"iconsize"), Some(F_ICON_SIZE));
+        f.set(F_ICON_SIZE, b"12").unwrap();
+        assert_eq!(f.format(F_ICON_SIZE), "12");
+        assert!(f.set(F_ICON_SIZE, b"1").is_err());
+        assert!(f.set(F_ICON_SIZE, b"33").is_err());
+        assert_eq!(f.icon_size, 12);
         // the block round-trips through its own text
         let mut g = Full::default();
         f.set(F_OPACITY, b"0").unwrap();

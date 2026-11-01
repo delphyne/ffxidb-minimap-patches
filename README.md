@@ -59,7 +59,9 @@ enabled):
   map and frame quads' alpha, what the stock `opacity` sets for the
   minimap); `full opacity minimap` (the default) leaves it at whatever the
   minimap's is. Saved as `<Opacity>` in the `<Full>` block, a plain
-  percentage or the word `minimap`.
+  percentage or the word `minimap`. `full iconsize <n>` sizes the points
+  of interest on the full map apart from the minimap's `icons size`
+  (same units and limits, saved as `<IconSize>`).
   The coordinate overlay, when enabled, follows the pointer on it. Two new
   hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
   RenderImpl's view-centre store (the pan). Escape closes it (`full
@@ -92,7 +94,8 @@ enabled):
   hides zone lines and floor changes. `//ffxidb icons` lists its settings
   (`enabled`, `size`, `showlocked`, `showexits`, `style`, `opacity`,
   `blink`); they persist as an `<Icons>`
-  block. The icons are the client's own art, borrowed at run time from the
+  block. `size` is the minimap's; the full-screen map has its own
+  (`full iconsize`). The icons are the client's own art, borrowed at run time from the
   UI sprites the full-screen map draws them with (no files read, nothing
   extracted); `style glyph` uses the patch's simple shapes instead, which
   are also the fallback on an unmatched client build. **Built 2026-10-23,

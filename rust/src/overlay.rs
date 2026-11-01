@@ -267,8 +267,9 @@ impl Overlay {
     /// per entry, placed the way the stock dots are and clipped like them
     /// (inside the radius; Chebyshev for the square frame). The icon is the
     /// client's own art (textured quads borrowed from its UI sprites, scaled
-    /// so the part's larger side is the configured size) or, when that is
-    /// unavailable or not wanted, the patch's glyph. Locked entries (the
+    /// so the part's larger side is the configured size: `<Icons>` `Size`
+    /// on the minimap, `<Full>` `IconSize` on the full map) or, when that
+    /// is unavailable or not wanted, the patch's glyph. Locked entries (the
     /// game's own verdict) are dimmed or hidden; exits can be hidden.
     pub fn pois(&mut self, host: &mut impl Host) {
         self.icons_last = IconsLast::default();
@@ -290,7 +291,12 @@ impl Overlay {
         self.icons_last.record = true;
         let mm = host.minimap();
         let ppu = effective_scale(host.frame().ppu);
-        let half = self.icons.size as f32 * ppu;
+        let size = if self.full.on {
+            self.full_cfg.icon_size
+        } else {
+            self.icons.size
+        };
+        let half = size as f32 * ppu;
         let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
         let square = host.square_flag();
         // locked points blink like the game's: off for part of each period
@@ -1716,6 +1722,34 @@ pub mod tests {
         assert!(h.textured.is_empty());
         assert_eq!(o.icons_last.art, 0);
         assert_eq!(o.icons_last.drawn, 3);
+    }
+
+    #[test]
+    fn pois_take_the_full_maps_own_size_while_it_is_on() {
+        let (mut o, mut h) = with_icons();
+        h.icon_art.insert(0x0c, art16());
+        o.full_cfg.icon_size = 8;
+        o.icons.size = 4;
+        o.pois(&mut h);
+        let span = |v: &[TexVertex]| {
+            v.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)))
+        };
+        let (y0, y1) = span(&h.textured[0].1);
+        assert!((y1 - y0 - 8.0).abs() < 0.01, "the minimap's size: 4 units");
+        o.full.on = true;
+        h.textured.clear();
+        o.pois(&mut h);
+        let (y0, y1) = span(&h.textured[0].1);
+        assert!((y1 - y0 - 16.0).abs() < 0.01, "the full map's: 8 units");
+        // the glyphs too: the one home point alone, 16 px plus the outline
+        o.icons.style = IconStyle::Glyph;
+        o.icons.show_locked = false;
+        o.icons.show_exits = false;
+        h.triangles.clear();
+        o.pois(&mut h);
+        assert_eq!(o.icons_last.drawn, 1);
+        let (_, y0, _, y1) = bbox(&h.triangles[0]);
+        assert!((y1 - y0 - 18.0).abs() < 0.01, "{}", y1 - y0);
     }
 
     // --- the full-screen map -----------------------------------------------
