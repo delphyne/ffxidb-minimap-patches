@@ -70,7 +70,12 @@ and `STAGE_DIR` to use another Wine.
 
 ## Install
 
-Close FFXI and Windower, then (keeping a backup the first time):
+`tools/install.sh` does the build steps above and the install below in one
+go (it wants the stock DLL kept as `plugins/FFXIDB.dll.orig` and installs
+only the DLLs whose bytes changed, each via a temporary name and `mv`, so it
+is safe with the game running; `//reload ffxidb` then loads the new build).
+`PLUGINS_DIR` overrides the Lumoria flatpak default. By hand: close FFXI and
+Windower, then (keeping a backup the first time):
 
 ```sh
 cp /path/to/plugins/FFXIDB.dll /path/to/plugins/FFXIDB.dll.orig

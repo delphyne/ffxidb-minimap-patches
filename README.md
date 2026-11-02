@@ -164,6 +164,7 @@ tools/
   ghidra/             Ghidra scripts + the recovered function-name maps
   analysis/           helpers: resource extractor, xref/string/vtable tools
   smoke_test.sh       load the built DLL in a 32-bit Wine process
+  install.sh          build both DLLs and install them into Windower's plugins/
 HANDOFF-coords.md     spec and status notes for the coordinate overlay
 ```
 
