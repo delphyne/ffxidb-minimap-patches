@@ -322,7 +322,7 @@ impl Block for Track {
 // ---------------------------------------------------------------------------
 // <Icons>: the game's map points of interest on the minimap
 
-pub const ICONS_KEYS: [&str; 8] = [
+pub const ICONS_KEYS: [&str; 9] = [
     "Enabled",
     "Size",
     "ShowLocked",
@@ -331,6 +331,7 @@ pub const ICONS_KEYS: [&str; 8] = [
     "Opacity",
     "Blink",
     "ZoomCurve",
+    "ShrinkCurve",
 ];
 pub const I_ENABLED: usize = 0;
 pub const I_SIZE: usize = 1;
@@ -340,8 +341,9 @@ pub const I_STYLE: usize = 4;
 pub const I_OPACITY: usize = 5;
 pub const I_BLINK: usize = 6;
 pub const I_ZOOM_CURVE: usize = 7;
-/// The largest `ZoomCurve`, hundredths (4: icons grow with the fourth
-/// power of the zoom).
+pub const I_SHRINK_CURVE: usize = 8;
+/// The largest `ZoomCurve` or `ShrinkCurve`, hundredths (4: icons grow
+/// with the fourth power of the zoom).
 pub const MAX_ZOOM_CURVE: u32 = 400;
 
 /// What the icons are drawn with.
@@ -390,8 +392,11 @@ pub struct Icons {
     /// How the size follows the zoom: icons are `size × (zoom /
     /// reference) ^ curve`, the curve in hundredths (75 = 0.75, 0 = the
     /// size at every zoom); the reference is the stock zoom 1.0 on the
-    /// minimap and the fit zoom on the full map.
+    /// minimap and the fit zoom on the full map. `zoom_curve` applies
+    /// zoomed in past the reference, `shrink_curve` zoomed out of it
+    /// (gentler, so the icons stay visible on a zoomed-out map).
     pub zoom_curve: u32,
+    pub shrink_curve: u32,
 }
 
 impl Default for Icons {
@@ -405,6 +410,7 @@ impl Default for Icons {
             opacity: 100,
             blink: true,
             zoom_curve: 75,
+            shrink_curve: 35,
         }
     }
 }
@@ -440,12 +446,16 @@ impl Block for Icons {
                 self.opacity = v;
             }
             I_BLINK => self.blink = parse_bool(value).ok_or(BadValue)?,
-            I_ZOOM_CURVE => {
+            I_ZOOM_CURVE | I_SHRINK_CURVE => {
                 let v = parse_hundredths(value).ok_or(BadValue)?;
                 if v > MAX_ZOOM_CURVE {
                     return Err(BadValue);
                 }
-                self.zoom_curve = v;
+                if idx == I_ZOOM_CURVE {
+                    self.zoom_curve = v;
+                } else {
+                    self.shrink_curve = v;
+                }
             }
             _ => return Err(BadValue),
         }
@@ -463,6 +473,7 @@ impl Block for Icons {
             I_OPACITY => self.opacity.to_string(),
             I_BLINK => b(self.blink),
             I_ZOOM_CURVE => fmt_hundredths(self.zoom_curve),
+            I_SHRINK_CURVE => fmt_hundredths(self.shrink_curve),
             _ => String::new(),
         }
     }
@@ -810,6 +821,7 @@ mod tests {
         u.set(I_OPACITY, b"70").unwrap();
         u.set(I_BLINK, b"off").unwrap();
         u.set(I_ZOOM_CURVE, b"1.5").unwrap();
+        u.set(I_SHRINK_CURVE, b"0.5").unwrap();
         assert_eq!(
             u,
             Icons {
@@ -821,11 +833,16 @@ mod tests {
                 opacity: 70,
                 blink: false,
                 zoom_curve: 150,
+                shrink_curve: 50,
             }
         );
         assert_eq!(i.zoom_curve, 75);
+        assert_eq!(i.shrink_curve, 35);
         assert_eq!(i.format(I_ZOOM_CURVE), "0.75");
+        assert_eq!(i.format(I_SHRINK_CURVE), "0.35");
         assert_eq!(Icons::find_key(b"zoomcurve"), Some(I_ZOOM_CURVE));
+        assert_eq!(Icons::find_key(b"shrinkcurve"), Some(I_SHRINK_CURVE));
+        assert!(u.set(I_SHRINK_CURVE, b"4.01").is_err());
         let mut v = Icons::default();
         for k in 0..ICONS_KEYS.len() {
             v.set(k, u.format(k).as_bytes()).unwrap();

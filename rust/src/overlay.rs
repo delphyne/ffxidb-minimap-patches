@@ -291,7 +291,8 @@ impl Overlay {
     /// so the part's larger side is the configured size: `<Icons>` `Size`
     /// on the minimap, `<Full>` `IconSize` on the full map, grown or shrunk
     /// with the zoom by the `ZoomCurve` power of the zoom relative to the
-    /// reference, the stock zoom 1.0 or the full map's fit) or, when that
+    /// reference, the stock zoom 1.0 or the full map's fit, `ShrinkCurve`
+    /// below it) or, when that
     /// is unavailable or not wanted, the patch's glyph. Locked entries (the
     /// game's own verdict) are dimmed or hidden; exits can be hidden. On
     /// the full map the icon nearest the pointer, if the pointer is on it,
@@ -325,7 +326,14 @@ impl Overlay {
             (self.icons.size, ICON_REFERENCE_PX_PER_MAP_PX)
         };
         let px_per_map_px = mm.u_per_map_px / mm.u_per_screen_px;
-        let half = size as f32 * ppu * zoom_factor(px_per_map_px, reference, self.icons.zoom_curve);
+        let half = size as f32
+            * ppu
+            * zoom_factor(
+                px_per_map_px,
+                reference,
+                self.icons.zoom_curve,
+                self.icons.shrink_curve,
+            );
         let outline = (ICON_OUTLINE_UNITS * ppu).max(1.0);
         let square = host.square_flag();
         // locked points blink like the game's: off for part of each period
@@ -1815,6 +1823,22 @@ pub mod tests {
         h.textured.clear();
         o.pois(&mut h);
         assert!((height(&h) - 16.0).abs() < 0.01);
+        // zoomed out to half: the shrink curve, not the zoom curve
+        mm.u_per_screen_px = 1.0 / 512.0;
+        h.minimap = Some(mm);
+        o.icons.shrink_curve = 35;
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!((height(&h) - 8.0 * 0.5f32.powf(0.35)).abs() < 0.01);
+        o.icons.shrink_curve = 0;
+        h.textured.clear();
+        o.pois(&mut h);
+        assert!(
+            (height(&h) - 8.0).abs() < 0.01,
+            "0 holds the size zoomed out"
+        );
+        mm.u_per_screen_px = 1.0 / 2048.0;
+        h.minimap = Some(mm);
         // the full map measures from its fit zoom: 500 px tall screen, fit
         // 500/512 px per map px; at 4 px per map px (u 1/2048) the icons are
         // (4 / fit) ^ 0.75 of the full map's own size

@@ -25,14 +25,19 @@ pub fn color(kind: Kind) -> u32 {
 }
 
 /// How much a point-of-interest icon grows with the map's zoom:
-/// `(zoom / reference) ^ curve`, with `curve` in hundredths (75 = the
-/// default 0.75: at twice the reference zoom icons are 1.68× their size,
-/// at half 0.59×; 0 holds them constant). 1 when either zoom is unusable.
-pub fn zoom_factor(px_per_map_px: f32, reference: f32, curve_hundredths: u32) -> f32 {
+/// `(zoom / reference) ^ curve`, with the curves in hundredths: `grow`
+/// above the reference (75 = the default 0.75: at twice the reference
+/// zoom icons are 1.68× their size), `shrink` below it (35 = the default
+/// 0.35: at half the reference 0.78×, at a quarter 0.62×, so they stay
+/// visible on a zoomed-out map); 0 holds them constant. 1 when either
+/// zoom is unusable.
+pub fn zoom_factor(px_per_map_px: f32, reference: f32, grow: u32, shrink: u32) -> f32 {
     if !(px_per_map_px > 0.0 && reference > 0.0) || !px_per_map_px.is_finite() {
         return 1.0;
     }
-    let f = (px_per_map_px / reference).powf(curve_hundredths as f32 / 100.0);
+    let ratio = px_per_map_px / reference;
+    let curve = if ratio >= 1.0 { grow } else { shrink };
+    let f = ratio.powf(curve as f32 / 100.0);
     if f.is_finite() && f > 0.0 {
         f
     } else {
@@ -240,21 +245,36 @@ mod tests {
     }
 
     #[test]
-    fn zoom_factor_is_a_power_of_the_relative_zoom() {
+    fn zoom_factor_is_a_power_of_the_relative_zoom_with_a_curve_each_way() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
         assert!(
-            close(zoom_factor(2.0, 2.0, 75), 1.0),
+            close(zoom_factor(2.0, 2.0, 75, 35), 1.0),
             "at the reference: as set"
         );
-        assert!(close(zoom_factor(4.0, 2.0, 75), 2f32.powf(0.75)));
-        assert!(close(zoom_factor(1.0, 2.0, 75), 0.5f32.powf(0.75)));
-        assert!(close(zoom_factor(4.0, 2.0, 100), 2.0), "1 follows the map");
-        assert!(close(zoom_factor(4.0, 2.0, 0), 1.0), "0 holds the size");
-        assert!(close(zoom_factor(8.0, 2.0, 50), 2.0));
-        assert_eq!(zoom_factor(0.0, 2.0, 75), 1.0);
-        assert_eq!(zoom_factor(2.0, 0.0, 75), 1.0);
-        assert_eq!(zoom_factor(f32::NAN, 2.0, 75), 1.0);
-        assert_eq!(zoom_factor(f32::INFINITY, 2.0, 75), 1.0);
+        assert!(close(zoom_factor(4.0, 2.0, 75, 35), 2f32.powf(0.75)));
+        assert!(
+            close(zoom_factor(1.0, 2.0, 75, 35), 0.5f32.powf(0.35)),
+            "zoomed out: the shrink curve"
+        );
+        assert!(close(zoom_factor(0.5, 2.0, 75, 35), 0.25f32.powf(0.35)));
+        assert!(close(zoom_factor(1.0, 2.0, 75, 75), 0.5f32.powf(0.75)));
+        assert!(
+            close(zoom_factor(4.0, 2.0, 100, 0), 2.0),
+            "1 follows the map"
+        );
+        assert!(
+            close(zoom_factor(4.0, 2.0, 0, 100), 1.0),
+            "0 holds the size"
+        );
+        assert!(
+            close(zoom_factor(1.0, 2.0, 100, 0), 1.0),
+            "zoomed out, held"
+        );
+        assert!(close(zoom_factor(8.0, 2.0, 50, 35), 2.0));
+        assert_eq!(zoom_factor(0.0, 2.0, 75, 35), 1.0);
+        assert_eq!(zoom_factor(2.0, 0.0, 75, 35), 1.0);
+        assert_eq!(zoom_factor(f32::NAN, 2.0, 75, 35), 1.0);
+        assert_eq!(zoom_factor(f32::INFINITY, 2.0, 75, 35), 1.0);
     }
 
     #[test]
