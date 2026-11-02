@@ -375,6 +375,18 @@ the patch so hover labels and pointer coordinates keep working. The
 `delta` argument's scale is unverified (treated as notches of 120, or
 ±1 when smaller).
 
+**Naming the points of interest.** The stock hover labels name only the
+entity dots; the patch's icons are its own quads, so the point-of-interest
+pass (`Overlay::pois`) hit-tests them against the stored pointer while the
+full map is on: the nearest icon whose square (its half size plus
+`ICON_HOVER_SLACK_PX`, Chebyshev) holds the pointer is kept in
+`IconsLast::hover`, and the coordinate label, which follows the pointer
+on the full map, leads with the kind's name (`Overlay::hover_text`, the
+client's own label table names, "(locked)" when the game shows the point
+as unavailable). The test runs before the blink skip, so a locked
+point's name holds while its icon blinks. Entries carry no destination,
+so a zone line is named `ZoneChange`, not where it leads.
+
 **Keyboard (closing it).** Windower's window-procedure hook (Hook.dll
 `10061860`) maps each `WM_KEYDOWN`/`WM_KEYUP` virtual key to a DirectInput
 key code (`10083a20`), builds a flags byte (bits 0..4 the modifier keys,

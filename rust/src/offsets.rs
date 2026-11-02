@@ -455,6 +455,9 @@ pub const PLUS_OUTLINE_UNITS: f32 = 1.0;
 
 /// Point-of-interest glyphs: the dark outline width, minimap units.
 pub const ICON_OUTLINE_UNITS: f32 = 1.0;
+/// On the full map the pointer is over an icon when it is within the
+/// icon's half size plus this many screen px of its centre (Chebyshev).
+pub const ICON_HOVER_SLACK_PX: f32 = 3.0;
 /// The client's sprites are drawn with MODULATE2X, so a colour channel of
 /// 0x80 is neutral, and the textures' alpha is on a 0..0x80 scale (drawn
 /// with a plain modulate and a white diffuse they came out half

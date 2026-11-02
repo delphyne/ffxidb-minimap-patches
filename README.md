@@ -69,7 +69,10 @@ enabled):
   percentage or the word `minimap`. `full iconsize <n>` sizes the points
   of interest on the full map apart from the minimap's `icons size`
   (same units and limits, saved as `<IconSize>`).
-  The coordinate overlay, when enabled, follows the pointer on it. Two new
+  The coordinate overlay, when enabled, follows the pointer on it, and
+  names the point of interest the pointer is over (`Home Point (310, 175)
+  I-5`, `Survival Guide (locked) …` for one the game shows as
+  unavailable). Two new
   hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
   RenderImpl's view-centre store (the pan). Escape closes it (`full
   closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey

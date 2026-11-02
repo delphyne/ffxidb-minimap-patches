@@ -137,6 +137,17 @@ fn icons(host: &mut RealHost, ov: &Overlay) {
             l.drawn,
         ])
     ));
+    host.print(&format!(
+        "ic dbg: hover: {}",
+        match l.hover {
+            None => "none".to_string(),
+            Some((k, unlocked)) => format!(
+                "{} {}",
+                k.name(),
+                if unlocked { "unlocked" } else { "locked" }
+            ),
+        }
+    ));
     let sp = host.glue.art.clone();
     let sa = sp.addrs.unwrap_or_default();
     host.print(&format!(

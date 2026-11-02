@@ -13,10 +13,10 @@ use crate::layout::{effective_scale, frame_position, pointer_position, Frame, In
 use crate::mapcal::Calibrator;
 use crate::marker::{pin, plus_with_outline};
 use crate::offsets::{
-    BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_OUTLINE_UNITS,
-    ICON_REFERENCE_PX_PER_MAP_PX, PAD_DEADZONE, PAD_MAX_DT_MS, PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S,
-    PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_FADE_MS, POINTER_GAP_PX, POINTER_IDLE_MS,
-    ROUND_INSETS,
+    BG_BORDER_PX, FRAME_LINE_HALF, ICON_BLINK_ON_MS, ICON_BLINK_PERIOD_MS, ICON_HOVER_SLACK_PX,
+    ICON_OUTLINE_UNITS, ICON_REFERENCE_PX_PER_MAP_PX, PAD_DEADZONE, PAD_MAX_DT_MS,
+    PAD_PAN_PX_PER_S, PAD_ZOOM_PER_S, PLUS_OUTLINE_UNITS, PLUS_THICK_RATIO, POINTER_FADE_MS,
+    POINTER_GAP_PX, POINTER_IDLE_MS, ROUND_INSETS,
 };
 use crate::settings::{Coords, Full as FullSettings, IconStyle, Icons, Track};
 use crate::widescan::Tracking;
@@ -96,6 +96,18 @@ pub fn scale_alpha(c: u32, alpha: u8) -> u32 {
     (a << 24) | (c & 0x00ff_ffff)
 }
 
+/// The full map's label: the pointer's coordinates, led by the name of
+/// the point of interest under it (the client's own label for the kind,
+/// "locked" added when the game shows it as unavailable).
+pub fn hover_text(hover: Option<(crate::poi::Kind, bool)>, x: i32, y: i32) -> String {
+    let coords = format_coords(x, y);
+    match hover {
+        None => coords,
+        Some((kind, true)) => format!("{} {}", kind.name(), coords),
+        Some((kind, false)) => format!("{} (locked) {}", kind.name(), coords),
+    }
+}
+
 /// The tracking marker's values from the last frame, for `track debug`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MarkerLast {
@@ -124,6 +136,10 @@ pub struct IconsLast {
     pub drawn: u32,
     /// How many of those used the client's own icon art.
     pub art: u32,
+    /// On the full map: the point under the pointer (the nearest icon
+    /// whose square, grown by `ICON_HOVER_SLACK_PX`, holds it) and whether
+    /// it is unlocked. The overlay names it in the coordinate label.
+    pub hover: Option<(crate::poi::Kind, bool)>,
 }
 
 #[derive(Debug)]
@@ -277,7 +293,9 @@ impl Overlay {
     /// with the zoom by the `ZoomCurve` power of the zoom relative to the
     /// reference, the stock zoom 1.0 or the full map's fit) or, when that
     /// is unavailable or not wanted, the patch's glyph. Locked entries (the
-    /// game's own verdict) are dimmed or hidden; exits can be hidden.
+    /// game's own verdict) are dimmed or hidden; exits can be hidden. On
+    /// the full map the icon nearest the pointer, if the pointer is on it,
+    /// is noted for the overlay to name.
     pub fn pois(&mut self, host: &mut impl Host) {
         self.icons_last = IconsLast::default();
         if !self.icons.enabled || !host.map_loaded() {
@@ -313,13 +331,16 @@ impl Overlay {
         // locked points blink like the game's: off for part of each period
         let blink_off =
             self.icons.blink && host.now_ms() % ICON_BLINK_PERIOD_MS >= ICON_BLINK_ON_MS;
+        // the pointer, on the full map, and how close the nearest icon is
+        let mouse = self.full.on.then(|| host.mouse());
+        let mut nearest = f32::MAX;
         let mut verts = Vec::new();
         for (e, unlocked) in &list {
             let kind = e.kind();
             if kind.is_exit() && !self.icons.show_exits {
                 continue;
             }
-            if !unlocked && (!self.icons.show_locked || blink_off) {
+            if !unlocked && !self.icons.show_locked {
                 continue;
             }
             let Some(p) = mm.to_screen(e.map_px(&rec)) else {
@@ -332,6 +353,18 @@ impl Overlay {
                 (dx * dx + dy * dy).sqrt()
             };
             if !(dist <= mm.radius_px) {
+                continue;
+            }
+            // hovered: within the icon's square, before the blink so a
+            // locked point's name holds steady while it blinks
+            if let Some(m) = mouse {
+                let d = (p.0 - m.0).abs().max((p.1 - m.1).abs());
+                if d <= half + ICON_HOVER_SLACK_PX && d < nearest {
+                    nearest = d;
+                    self.icons_last.hover = Some((kind, *unlocked));
+                }
+            }
+            if !unlocked && blink_off {
                 continue;
             }
             self.icons_last.drawn += 1;
@@ -737,12 +770,13 @@ impl Overlay {
 
         let text = if self.full.on {
             // the full-screen map: the pointer through the minimap's own
-            // view (the centre already carries the pan)
+            // view (the centre already carries the pan), named after the
+            // point of interest under it when there is one
             match host.minimap().to_map(host.mouse()) {
                 Some((x, y)) => {
                     self.last.x = x.floor() as i32;
                     self.last.y = y.floor() as i32;
-                    format_coords(self.last.x, self.last.y)
+                    hover_text(self.icons_last.hover, self.last.x, self.last.y)
                 }
                 None => {
                     host.el_set_visible(false);
@@ -2211,6 +2245,79 @@ pub mod tests {
         o.overlay(&mut h);
         assert_eq!(h.text.as_deref(), Some(&*format_coords(310, 175)));
         assert_eq!(h.visible, Some(true));
+    }
+
+    #[test]
+    fn full_map_names_the_point_under_the_pointer() {
+        use crate::poi::Kind;
+        let (mut o, mut h) = with_full();
+        o.coords.enabled = true;
+        o.icons.enabled = true;
+        o.icons.style = IconStyle::Glyph;
+        h.current_map = Some((230, 1));
+        h.map_record = Some(crate::poi::MapRecord {
+            scale: 5,
+            off_x: 0,
+            off_y: 0,
+        });
+        h.poi = Some(vec![
+            (poi(0, 1, 310.0, 175.0), true),  // home point at screen (520, 240)
+            (poi(2, 1, 310.0, 185.0), false), // locked guide at (520, 260)
+        ]);
+        o.full_enter(&mut h);
+        o.render(&mut h); // hidden until the pointer moves
+        h.mouse = (521.0, 241.0);
+        o.render(&mut h);
+        assert_eq!(o.icons_last.hover, Some((Kind::HomePoint, true)));
+        assert_eq!(
+            h.text.as_deref(),
+            Some(&*format!("Home Point {}", format_coords(310, 175)))
+        );
+        assert_eq!(h.visible, Some(true));
+        // the locked one is named through its blink-off too
+        h.now_ms += ICON_BLINK_ON_MS + 1;
+        h.mouse = (519.0, 261.0);
+        o.render(&mut h);
+        assert_eq!(o.icons_last.hover, Some((Kind::SurvivalGuide, false)));
+        assert_eq!(o.icons_last.drawn, 1, "the blink still hides it");
+        assert_eq!(
+            h.text.as_deref(),
+            Some(&*format!(
+                "Survival Guide (locked) {}",
+                format_coords(309, 185)
+            ))
+        );
+        // off every icon: the coordinates alone
+        h.mouse = (600.0, 300.0);
+        o.render(&mut h);
+        assert_eq!(o.icons_last.hover, None);
+        assert_eq!(h.text.as_deref(), Some(&*format_coords(350, 205)));
+        // icons off: nothing to be over
+        h.mouse = (521.0, 241.0);
+        o.icons.enabled = false;
+        o.render(&mut h);
+        assert_eq!(o.icons_last.hover, None);
+        assert_eq!(h.text.as_deref(), Some(&*format_coords(310, 175)));
+        // the minimap: the pointer is not on it
+        o.icons.enabled = true;
+        o.full_exit(&mut h);
+        o.render(&mut h);
+        assert_eq!(o.icons_last.hover, None);
+    }
+
+    #[test]
+    fn hover_text_leads_with_the_kind() {
+        use crate::poi::Kind;
+        let c = format_coords(1, 2);
+        assert_eq!(hover_text(None, 1, 2), c);
+        assert_eq!(
+            hover_text(Some((Kind::Waypoint, true)), 1, 2),
+            format!("Waypoint {}", c)
+        );
+        assert_eq!(
+            hover_text(Some((Kind::HomePoint, false)), 1, 2),
+            format!("Home Point (locked) {}", c)
+        );
     }
 
     #[test]
