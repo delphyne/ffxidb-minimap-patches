@@ -400,6 +400,31 @@ as unavailable). The test runs before the blink skip, so a locked
 point's name holds while its icon blinks. Entries carry no destination,
 so a zone line is named `ZoneChange`, not where it leads.
 
+**Naming the entity dots.** The stock dot + label drawer (`1006f1f0`,
+thiscall `(colour, kind, &name, x, y)`, the name a `std::string` the
+caller builds from the entity's `+0x7c`) hit-tests the pointer (`+0xbc`/
+`+0xc0`) against each dot it draws: within `(+0x48 + 4) / 2 * ppu` it
+shows the shared label element (`+0x94`, which RenderImpl hides as its
+first act every frame) with the name, in the dot's colour, at `(mouseX -
+w/2, mouseY - h - 5)` in raw screen px, which the element takes as UI
+units, so the label drifts at any uiscale but 1. The `hover` hook
+(`cave_hover`, jmp at `0x1006f60f`, the first instruction of that branch,
+displaced `mov eax,[edi+0x94]`; `edi` = this, `ebx` = the colour, the
+name's `std::string` at `[esp+0x48]`, where the prologue copied the third
+argument) hands the name to the Rust side (`Overlay::hover_entity`,
+2026-11-01): with the full map on it is kept for the frame
+(`Overlay::entity_hover`, cleared in `map_gate` before the dots) and the
+pointer label leads with it, and the cave jumps past the stock label
+(`R_hover_skip` = `0x1006f719`, its closing `SetRenderState`), which stays
+hidden; with it off the branch runs as stock, so the minimap's own hover
+label is unchanged. Several dots under the pointer: the last drawn wins,
+as in the stock. The stock radius (the dot's own plus two units) is too
+exact a target, so the `radius` hook (`cave_radius`, jmp at `0x1006f5fd`,
+displaced `mulss xmm1,[edi+8]`, the scaling of that radius by the pixels
+per unit) multiplies it by `hover_grow` (2.0, cave data) before the
+compare, on the minimap and the full map alike (2026-11-01). The icons'
+own slack is `ICON_HOVER_SLACK_PX`.
+
 **Keyboard (closing it).** Windower's window-procedure hook (Hook.dll
 `10061860`) maps each `WM_KEYDOWN`/`WM_KEYUP` virtual key to a DirectInput
 key code (`10083a20`), builds a flags byte (bits 0..4 the modifier keys,

@@ -52,6 +52,9 @@ org CAVE_VA
 %define R_load_cont STOCK(0x03b3f6)   ; settings loader: continue with the element's first child (ecx)
 %define R_mouse_cont STOCK(0x072546)  ; MouseImpl: after its first three instructions
 %define R_pan_cont   STOCK(0x070c7e)  ; RenderImpl: after the SetRenderState call that follows the centre store
+%define R_hover_cont STOCK(0x06f615)  ; dot drawer: after the displaced load of the label element
+%define R_hover_skip STOCK(0x06f719)  ; dot drawer: past the stock hover label (its closing SetRenderState)
+%define R_radius_cont STOCK(0x06f602)  ; dot drawer: after the hover radius is scaled by the pixels per unit
 
 %define PATH_WCHARS    260            ; g_path capacity (MAX_PATH), UTF-16 units
 %define DLLNAME_WCHARS 14             ; "ffxidb_rs.dll" + NUL, UTF-16 units (checked below)
@@ -499,11 +502,53 @@ cave_key:
     ret     0x0c
 
 ; =====================================================================
+;  cave_hover -- the dot + label drawer (0x1006f1f0) at the start of its
+;  hover branch (hook at 0x1006f60f, jmp): the pointer is within the dot's
+;  radius and the stock is about to show the entity's name in its own
+;  label element. edi = this, ebx = the dot's colour, [esp+0x48] = the
+;  entity's name (a std::string, the drawer's third argument, copied there
+;  by the prologue). The Rust side takes the name for the full map's
+;  pointer label and answers 1 to skip the stock label (placed in raw
+;  pixels, it drifts at any uiscale but 1); 0 runs the stock branch.
+;  Displaced: mov eax,[edi+0x94].
+; =====================================================================
+cave_hover:
+    pushad
+    call    rs_ensure
+    test    eax, eax
+    jz      .stock
+    push    dword [esp+32+0x48]         ; the name (std::string)
+    push    dword [esp+4]               ; this (edi as pushad saved it, one push above it)
+    call    [eax+RS_HOVER]              ; -> eax: 1 the patch labels it
+    test    eax, eax
+    jz      .stock
+    popad
+    jmp     R_hover_skip
+.stock:
+    popad
+    mov     eax, [edi+0x94]             ; displaced
+    jmp     R_hover_cont
+
+; =====================================================================
+;  cave_radius -- the dot drawer's hover radius (hook at 0x1006f5fd, jmp):
+;  the stock takes the pointer to be on a dot within (sprite size + 4) / 2
+;  units of it, scaled by the pixels per unit into xmm1 here; that is the
+;  dot's own radius plus two units, too exact a target. The radius is
+;  grown by hover_grow before the compare (on the minimap and the full
+;  map alike). Displaced: mulss xmm1,[edi+8].
+; =====================================================================
+cave_radius:
+    mulss   xmm1, [edi+8]               ; displaced: times the pixels per unit
+    mulss   xmm1, [hover_grow]
+    jmp     R_radius_cont
+
+; =====================================================================
 ;  data
 ; =====================================================================
 align 16
 abs_mask:     dd 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff
 
+hover_grow:   dd 2.0                    ; the dot hover radius, times the stock's
 g_api:        dd 0                      ; the Rust API table, 0 until loaded
 g_mod:        dd 0                      ; ffxidb_rs.dll module handle
 g_fn_gmfn:    dd 0                      ; kernel32!GetModuleFileNameW

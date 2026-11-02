@@ -73,11 +73,16 @@ enabled):
   of interest on the full map apart from the minimap's `icons size`
   (same units and limits, saved as `<IconSize>`).
   The coordinate overlay, when enabled, follows the pointer on it, and
-  names the point of interest the pointer is over (`Home Point (310, 175)
+  names what the pointer is over: the entity whose dot it is on (player,
+  NPC or monster, by name, as the stock minimap's own hover label does)
+  and the point of interest (`Home Point (310, 175)
   I-5`, `Survival Guide (locked) …` for one the game shows as
-  unavailable). Two new
-  hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
-  RenderImpl's view-centre store (the pan). Escape closes it (`full
+  unavailable). Three new
+  hooks: MouseImpl's entry (the full map owns the mouse while it is on),
+  RenderImpl's view-centre store (the pan) and the dot drawer's hover
+  branch (the entity's name; the stock label is skipped on the full map,
+  where it would drift at any UI scale but 1), plus one that doubles the
+  stock's hover radius around a dot, so the pointer need not be exact. Escape closes it (`full
   closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
   vtable slot is repointed for this), and so can a gamepad button:
   `full cancelbutton <button>` (saved; the same names as `holdbutton`

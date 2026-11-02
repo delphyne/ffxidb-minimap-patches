@@ -9,7 +9,7 @@
 ; stdcall arguments (callee cleans the stack; arguments are pushed right to
 ; left, so the LAST argument listed below is pushed FIRST).
 
-%define RS_API_VERSION  3
+%define RS_API_VERSION  4
 
 %define RS_INIT         0x00    ; init(ffxidb_base)
 %define RS_APPLY        0x04    ; apply_settings(this)
@@ -24,3 +24,4 @@
 %define RS_MOUSE        0x28    ; mouse(this, kind, delta, flag, x, y) -> eax: 1 consumed / 0 stock handler
 %define RS_PAN          0x2c    ; pan(this): shift the stored view centre by the full map's pan
 %define RS_KEY          0x30    ; key(plugin, key, flags, blocked) -> eax: 1 consumed (block the key) / 0 pass
+%define RS_HOVER        0x34    ; hover(this, name) -> eax: 1 the patch labels the dot (skip the stock label) / 0 stock label

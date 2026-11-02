@@ -49,6 +49,8 @@ HOOKS = {
     0x10072540: (bytes.fromhex('538bdc83ec08'),             'jmp5',  'cave_mouse'),    # MouseImpl entry: the full-screen map owns the mouse
     0x10070c76: (bytes.fromhex('8b00ff90c8000000'),         'jmp5',  'cave_pan'),      # RenderImpl, after the view centre is stored: apply the pan
     0x100b553c: (bytes.fromhex('c0770710'),                 'ptr',   'cave_key'),      # FfxiDB vtable slot OnKey (+0x78): WindowerPlugin::OnKey default -> the cave
+    0x1006f60f: (bytes.fromhex('8b8794000000'),             'jmp5',  'cave_hover'),    # dot drawer, the pointer on a dot: the full map names it in its own label
+    0x1006f5fd: (bytes.fromhex('f30f594f08'),               'jmp5',  'cave_radius'),   # dot drawer, the hover radius: grown
 }
 # help text: the stock copies 0x43f bytes from .rdata 0x100ad5f8 with
 # `mov ecx,0x10f; rep movsd; movsw; movsb` at two sites (OnLoad 0x1006a3d8..,

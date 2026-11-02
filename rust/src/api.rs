@@ -17,7 +17,7 @@
 /// Bumped whenever the table layout changes. The cave passes it to
 /// `ffxidb_rs_api`; on a mismatch the DLL returns null and the shim falls
 /// back to stock behaviour for every hook.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Sprite selector for `sprite_texture`.
 pub const TEX_MASK: u32 = 0;
@@ -79,10 +79,16 @@ pub struct ApiTable {
     /// Returns 1 to block the key from the game (the full-screen map's
     /// close key), 0 to pass it on.
     pub key: extern "system" fn(plugin: u32, key: u32, flags: u32, blocked: u32) -> u32,
+    /// From the start of the dot drawer's hover branch: the pointer is on
+    /// an entity's dot and the stock is about to name it in its own label.
+    /// `name` is the entity's name, a `std::string` on the drawer's stack.
+    /// Returns 1 when the patch names it instead (the full map's pointer
+    /// label; the stock branch is skipped), 0 to run the stock label.
+    pub hover: extern "system" fn(this: u32, name: u32) -> u32,
 }
 
 /// Slot names in table order, as `patch/rs_api.inc` spells them.
-pub const SLOTS: [&str; 13] = [
+pub const SLOTS: [&str; 14] = [
     "RS_INIT",
     "RS_APPLY",
     "RS_COMMAND",
@@ -96,6 +102,7 @@ pub const SLOTS: [&str; 13] = [
     "RS_MOUSE",
     "RS_PAN",
     "RS_KEY",
+    "RS_HOVER",
 ];
 
 #[cfg(test)]

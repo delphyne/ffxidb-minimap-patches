@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use crate::api::{ApiTable, API_VERSION};
 use crate::engine::{self, Glue, RealHost, RealMem};
 use crate::host::{Diag, Host};
-use crate::msvc::read_tokens;
+use crate::msvc::{read_string, read_tokens};
 use crate::overlay::Overlay;
 use crate::xml;
 
@@ -58,6 +58,7 @@ static API: ApiTable = ApiTable {
     mouse,
     pan,
     key,
+    hover,
 };
 
 /// `ffxidb_rs_api(version)` -> the table, or null on a version mismatch.
@@ -229,6 +230,15 @@ extern "system" fn mouse(this: u32, kind: u32, delta: u32, flag: u32, x: u32, y:
 
 extern "system" fn pan(this: u32) {
     with_state(this, (), |ov, host| ov.pan(host));
+}
+
+/// The dot drawer found the pointer on an entity's dot: `name` is the
+/// entity's name, a `std::string` on the drawer's stack.
+extern "system" fn hover(this: u32, name: u32) -> u32 {
+    with_state(this, 0, |ov, _host| {
+        let name = String::from_utf8_lossy(&read_string(&RealMem, name)).into_owned();
+        ov.hover_entity(&name) as u32
+    })
 }
 
 /// OnKey is a virtual override like OnUnload: `this` is the plugin object.

@@ -47,7 +47,7 @@ python3 -I patch/make_square_art.py out/round_frame_101.png out
 python3 -I patch/patch_ffxidb.py /path/to/FFXIDB.dll out/FFXIDB.dll
 ```
 
-A successful patcher run prints `verify: 11/11 hooks reach their cave labels;
+A successful patcher run prints `verify: 16/16 hooks reach their cave labels;
 10 help sites patched; .sqmod present; N cave relocations`. The patcher
 assembles `patch/cave.asm` (with `patch/rs_api.inc`) at the new section's load
 address, wires every hook against the assembled symbol map, and checks each

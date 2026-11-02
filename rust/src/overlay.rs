@@ -97,15 +97,26 @@ pub fn scale_alpha(c: u32, alpha: u8) -> u32 {
 }
 
 /// The full map's label: the pointer's coordinates, led by the name of
-/// the point of interest under it (the client's own label for the kind,
-/// "locked" added when the game shows it as unavailable).
-pub fn hover_text(hover: Option<(crate::poi::Kind, bool)>, x: i32, y: i32) -> String {
-    let coords = format_coords(x, y);
-    match hover {
-        None => coords,
-        Some((kind, true)) => format!("{} {}", kind.name(), coords),
-        Some((kind, false)) => format!("{} (locked) {}", kind.name(), coords),
+/// the entity whose dot is under it and of the point of interest under it
+/// (the client's own label for the kind, "locked" added when the game
+/// shows it as unavailable).
+pub fn hover_text(
+    entity: Option<&str>,
+    hover: Option<(crate::poi::Kind, bool)>,
+    x: i32,
+    y: i32,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(name) = entity.filter(|n| !n.is_empty()) {
+        parts.push(name.to_string());
     }
+    match hover {
+        None => {}
+        Some((kind, true)) => parts.push(kind.name().to_string()),
+        Some((kind, false)) => parts.push(format!("{} (locked)", kind.name())),
+    }
+    parts.push(format_coords(x, y));
+    parts.join(" ")
 }
 
 /// The tracking marker's values from the last frame, for `track debug`.
@@ -166,6 +177,10 @@ pub struct Overlay {
     pub stick_ms: Option<u32>,
     pub marker: MarkerLast,
     pub icons_last: IconsLast,
+    /// This frame, on the full map: the name of the entity whose dot the
+    /// pointer is on, as the stock dot drawer found it (the `hover` hook);
+    /// cleared by `map_gate` before the dots are drawn.
+    pub entity_hover: Option<String>,
     pub cal: Calibrator,
     /// `coords hook on|off`: draw the element ourselves after the map (true)
     /// or leave it to the engine's text pass (false, debugging aid).
@@ -198,6 +213,7 @@ impl Default for Overlay {
             stick_ms: None,
             marker: MarkerLast::default(),
             icons_last: IconsLast::default(),
+            entity_hover: None,
             cal: Calibrator::default(),
             hook_on: true,
             map_open: false,
@@ -472,6 +488,7 @@ impl Overlay {
             host.diagnostic(Diag::WatchTick, &*self);
         }
         self.pad_tick(host);
+        self.entity_hover = None;
         if self.full.on {
             if host.map_loaded() {
                 self.stick_tick(host);
@@ -580,6 +597,21 @@ impl Overlay {
             let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
             self.full.zoom_about(PAD_ZOOM_PER_S.powf(ry * secs), at);
         }
+    }
+
+    /// The `hover` hook: the stock dot drawer found the pointer on an
+    /// entity's dot. On the full map the name goes into the pointer label
+    /// and the stock label is skipped (true; it is placed in raw pixels,
+    /// so it drifts at any UI scale but 1). Off it, the stock label is
+    /// left to do its job (false).
+    pub fn hover_entity(&mut self, name: &str) -> bool {
+        if !self.full.on {
+            return false;
+        }
+        if !name.is_empty() {
+            self.entity_hover = Some(name.to_string());
+        }
+        true
     }
 
     /// Rewrite the stock view for this frame: the map quad is a centred
@@ -791,7 +823,12 @@ impl Overlay {
                 Some((x, y)) => {
                     self.last.x = x.floor() as i32;
                     self.last.y = y.floor() as i32;
-                    hover_text(self.icons_last.hover, self.last.x, self.last.y)
+                    hover_text(
+                        self.entity_hover.as_deref(),
+                        self.icons_last.hover,
+                        self.last.x,
+                        self.last.y,
+                    )
                 }
                 None => {
                     host.el_set_visible(false);
@@ -2344,18 +2381,48 @@ pub mod tests {
     }
 
     #[test]
-    fn hover_text_leads_with_the_kind() {
+    fn hover_text_leads_with_the_entity_then_the_kind() {
         use crate::poi::Kind;
         let c = format_coords(1, 2);
-        assert_eq!(hover_text(None, 1, 2), c);
+        assert_eq!(hover_text(None, None, 1, 2), c);
         assert_eq!(
-            hover_text(Some((Kind::Waypoint, true)), 1, 2),
+            hover_text(None, Some((Kind::Waypoint, true)), 1, 2),
             format!("Waypoint {}", c)
         );
         assert_eq!(
-            hover_text(Some((Kind::HomePoint, false)), 1, 2),
+            hover_text(None, Some((Kind::HomePoint, false)), 1, 2),
             format!("Home Point (locked) {}", c)
         );
+        assert_eq!(
+            hover_text(Some("Zanneki"), None, 1, 2),
+            format!("Zanneki {}", c)
+        );
+        assert_eq!(
+            hover_text(Some("Zanneki"), Some((Kind::HomePoint, true)), 1, 2),
+            format!("Zanneki Home Point {}", c)
+        );
+        assert_eq!(hover_text(Some(""), None, 1, 2), c, "no name: nothing");
+    }
+
+    #[test]
+    fn entity_hover_is_taken_on_the_full_map_only_and_lasts_a_frame() {
+        let (mut o, mut h) = with_full();
+        assert!(!o.hover_entity("Zanneki"), "minimap: the stock label's");
+        assert_eq!(o.entity_hover, None);
+        o.full_enter(&mut h);
+        assert!(
+            o.hover_entity("Zanneki"),
+            "full map: ours, the stock skipped"
+        );
+        assert_eq!(o.entity_hover.as_deref(), Some("Zanneki"));
+        assert!(o.hover_entity(""), "an empty name still skips the stock");
+        assert_eq!(
+            o.entity_hover.as_deref(),
+            Some("Zanneki"),
+            "and keeps the last"
+        );
+        o.map_gate(&mut h);
+        assert_eq!(o.entity_hover, None, "cleared for the next frame's dots");
     }
 
     #[test]
