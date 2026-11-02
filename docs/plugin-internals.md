@@ -339,12 +339,20 @@ quad's alpha from the diffuse alone (stage 0 `ALPHAOP = SELECTARG1`,
 `ALPHAARG1 = DIFFUSE`; stage 1 modulates it by the mask), so the quad
 outside the 512 px image is solid black. While the full map is on, the
 mask bind (`engine.rs` `full_map_blend`, the last call before the quad
-is drawn) sets stage 0's `ALPHAOP` to `MODULATE` with `ALPHAARG2 =
-TEXTURE` and the border colour to `0`: the image keeps the opacity byte
-and the border is transparent, so the game shows through. Nothing is
-restored: the dot drawer re-sets the alpha op before the frame quad and
-RenderImpl sets every state again next frame. The frame quad (FVF
-`0x104`, no diffuse) is drawn with the dot drawer's states.
+is drawn) sets the border colour to `0` and uses the texture's alpha to
+tell the image from the border: stage 0 `ALPHAOP = MODULATE4X` with both
+arguments `TEXTURE` (`4 × alpha²` saturated: 1 for any alpha of half or
+more, 0 at the border), and stage 1 (stock `MODULATE CURRENT, TEXTURE`,
+the mask) with `ALPHAARG2 = DIFFUSE` instead, so the opacity byte is
+applied after the saturation. A first version modulated the diffuse by
+the texture's alpha in stage 0 alone and the map drew at about half the
+opacity set: the client's map textures carry `0x80` as their opaque
+alpha, like its sprites (seen 2026-11-01). The frame bind puts stage 1's
+argument back to the mask; stage 0 the dot drawer re-sets before the
+frame quad (drawn, FVF `0x104` without diffuse, with the dot drawer's
+states) and RenderImpl sets every state again next frame. The dots are
+drawn between the two binds with stage 1 multiplying by their diffuse
+alpha, which the stock colours have at `0xff`.
 
 The view centre is kept as a map position (`full.rs` `Full::center`),
 pinned: RenderImpl centres on the player every frame, and the `pan` hook

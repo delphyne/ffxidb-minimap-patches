@@ -235,7 +235,9 @@ pub mod device {
     pub const TOP_SELECTARG1: u32 = 2;
     pub const TOP_MODULATE: u32 = 4;
     pub const TOP_MODULATE2X: u32 = 5; // what the game's sprite draw uses (`FUN_0bdff300`): 0x80 = neutral
+    pub const TOP_MODULATE4X: u32 = 6;
     pub const TA_DIFFUSE: u32 = 0;
+    pub const TA_CURRENT: u32 = 1;
     pub const TA_TEXTURE: u32 = 2;
 }
 
