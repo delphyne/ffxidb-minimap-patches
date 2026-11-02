@@ -82,9 +82,9 @@ enabled):
   `a`, `b`, `x`, `y`, `start`, `back`, `lthumb`, `rthumb`, `dpadup`,
   `dpaddown`, `dpadleft`, `dpadright`, or `none` to have the sticks work
   the map whenever it is open). In an area without a map
-  it does not open (a chat line says so), and zoning into one closes it,
-  since the renderer would draw nothing while the mouse and gamepad were
-  still held. Verified in game
+  it does not open (a chat line says so), and zoning closes it (the map
+  is gone while the next zone loads), since the renderer would draw
+  nothing while the mouse and gamepad were still held. Verified in game
   2026-10-30 up to the mouse; the key and button closing are built, not
   yet run; the sticks are built, not yet run.
 - **Map points of interest** — `//ffxidb icons on`. The icons the game's

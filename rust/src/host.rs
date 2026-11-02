@@ -88,6 +88,9 @@ pub trait Host {
     /// A millisecond clock for timing across frames (wraps; compare with
     /// `wrapping_sub`).
     fn now_ms(&self) -> u32;
+    /// There is a map to draw: what RenderImpl itself requires before it
+    /// draws anything (the zone known, the map texture created). False in
+    /// an area the client has no map for, and while zoning.
     fn map_loaded(&self) -> bool;
     /// The player's map-space position (map pixels), when there is a player
     /// entity.

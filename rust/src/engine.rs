@@ -614,7 +614,11 @@ impl Host for RealHost<'_> {
         unsafe { crate::winapi::GetTickCount() }
     }
     fn map_loaded(&self) -> bool {
+        // RenderImpl's own test: a first version read the first byte alone
+        // and took an area without a map for one with it (2026-11-01)
         rd8(self.this + fld::MAP_LOADED) != 0
+            && rd8(self.this + fld::ZONE_READY) != 0
+            && rd8(self.this + fld::MAP_READY) != 0
     }
     fn player_map_pos(&self) -> Option<(f32, f32)> {
         // entity = core->entities[core->player->index], then the stock

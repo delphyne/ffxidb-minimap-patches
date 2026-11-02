@@ -434,10 +434,11 @@ impl Overlay {
                 self.stick_tick(host);
                 self.apply_full(host);
             } else {
-                // zoned into an area without a map: RenderImpl draws
-                // nothing, so close rather than keep an invisible screen
-                // that still owns the mouse and the gamepad
-                host.print(crate::command::MSG_NO_MAP);
+                // zoning (or zoned into an area without a map): RenderImpl
+                // draws nothing, so close rather than keep an invisible
+                // screen that still owns the mouse and the gamepad. Quietly,
+                // like any other close: a chat line would flash the console
+                // up, and the zoning screen says enough.
                 self.full_exit(host);
             }
         }
@@ -1919,7 +1920,7 @@ pub mod tests {
         assert!(h.captures.is_empty(), "the pad and mouse stay the game's");
         assert_eq!(h.printed, vec![crate::command::MSG_NO_MAP]);
         h.printed.clear();
-        // on, then zoned into an area without a map: closed on the next frame
+        // on, then zoning (the map goes): closed on the next frame, quietly
         h.map_loaded = true;
         o.full_enter(&mut h);
         assert!(o.full.on);
@@ -1929,7 +1930,7 @@ pub mod tests {
         assert_eq!(h.view, stock);
         assert!(!h.square);
         assert_eq!(h.captures, vec![true, false]);
-        assert_eq!(h.printed, vec![crate::command::MSG_NO_MAP]);
+        assert!(h.printed.is_empty(), "closing says nothing");
     }
 
     #[test]

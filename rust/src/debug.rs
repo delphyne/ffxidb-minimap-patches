@@ -206,6 +206,14 @@ fn full(host: &mut RealHost, ov: &Overlay) {
         vec![0; 6]
     };
     host.print(&format!(
+        "fu dbg: loaded zoneready mapready (RenderImpl draws when all three): {}",
+        line(&[
+            rd8(host.this + fld::MAP_LOADED) as u32,
+            rd8(host.this + fld::ZONE_READY) as u32,
+            rd8(host.this + fld::MAP_READY) as u32,
+        ])
+    ));
+    host.print(&format!(
         "fu dbg: on zoom panx pany info+3160..3174: {}",
         line(&[
             ov.full.on as u32,

@@ -37,7 +37,19 @@ pub mod this {
     pub const TEX_FACTORY: u32 = 0x210; // POINTER to a holder {[0] factory, [8] device}
     pub const SUBMAP: u32 = 0x22c; // u32, the player's current submap index (UpdateImpl stores it)
     pub const CORE: u32 = 0x230; // the plugin object (services, settings tree); OnUnload reads it as `[plugin+0x378]`
-    pub const MAP_LOADED: u32 = 0x238; // byte
+    /// Byte: the map subsystem is set up, stored at the end of every
+    /// `LoadMapForZone`, map image or not (the patch's load hook sits on
+    /// that store). On its own it does not mean there is a map to draw.
+    pub const MAP_LOADED: u32 = 0x238;
+    /// Byte: the zone is known and the player entity exists (UpdateImpl
+    /// sets it once it has resolved the submap, clears it while zoning).
+    pub const ZONE_READY: u32 = 0x239;
+    /// Byte: the map texture exists. `CreateMapTexture` (`1006f780`) sets
+    /// it on success; UpdateImpl clears it before each reload, and in an
+    /// area the client has no map for it stays clear. RenderImpl draws
+    /// only when all three bytes are set (`10070bbc`.. the first thing it
+    /// tests), so "there is a map" means the three together.
+    pub const MAP_READY: u32 = 0x23a;
     pub const SQUARE_FLAG: u32 = 0x383; // byte, added by the patch (was padding)
 }
 

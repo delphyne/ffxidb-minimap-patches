@@ -90,8 +90,8 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x160`/`+0x18c`/`+0x1b8`/`+0x1e4` | dot sprites (res 104/105/106/103) |
 | `+0x210` | **pointer to** the texture-factory holder: `holder = [this+0x210]`, `factory = [holder]`, `device = [holder+8]`; factory vtbl `+0x38` = create decoder, decoder vtbl `+0x40` = init from memory, `+0x08` = release |
 | `+0x230` | core/render context (also reaches the text manager) |
-| `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook) |
-| `+0x239`/`+0x23a` | zone-changed / map-ready flags; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load |
+| `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook): the map subsystem is set up, **whether or not the area has a map** |
+| `+0x239`/`+0x23a` | zone-ready / map-ready bytes. `UpdateImpl` (`100716b0`) clears `+0x239` while zoning (core `+0x2400` set, no player entity, or no submap) and sets it once the submap at `+0x22c` is resolved; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load. `+0x23a` is cleared by `UpdateImpl` before each reload and set only by `CreateMapTexture` (`1006f780`) once the texture exists, so it stays clear in an area the client has no map for. `RenderImpl` draws only when all three bytes are set (the `+0x238` compare at `10070bbc` the patch's gate replaces, then `+0x239` and `+0x23a`); the patch's `map_loaded` (`engine.rs`) reads the three together, after a first version read `+0x238` alone and opened the full map in a map-less area (2026-11-01) |
 | `+0x230` | the plugin object `P` (the "core" of the getters below): `P+4` the Windower core, `P+8` the chat service, `P+0xb8` the settings tree. The same pointer is what OnUnload reads as `[P+0x378]` (= `M+0x230`) |
 | `+0x383` | **square-mode flag** (added by the patch; was unused padding) |
 
