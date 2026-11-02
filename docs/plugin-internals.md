@@ -452,8 +452,9 @@ cancel button.
 
 **Gamepad (panning and zooming).** The game's own map pans with the left
 stick and zooms with the right, so the full map does too
-(`Overlay::stick_tick`, from `map_gate`: left stick = view travel of
-`PAD_PAN_PX_PER_S` screen px per second at full deflection, right stick's
+(`Overlay::stick_tick`, from `map_gate`: left stick = the map slides the
+way the stick points, as a drag does, `PAD_PAN_PX_PER_S` screen px per
+second at full deflection (so the view centre moves the other way), right stick's
 vertical axis = zoom by `PAD_ZOOM_PER_S` per second about the screen
 centre, a radial dead zone of `PAD_DEADZONE`, frame time from
 `GetTickCount` capped at `PAD_MAX_DT_MS`), but only as a chord: while the

@@ -83,7 +83,8 @@ enabled):
   DirectInput pad cannot close it; a `<CancelButton>` saved by an earlier
   build as a number no longer loads and wants setting again. On a
   gamepad, while the right
-  bumper is held, the left stick pans and the right stick zooms, like the
+  bumper is held, the left stick pans (the map slides the way the stick
+  points, as a drag does) and the right stick zooms, like the
   game's own map, and the sticks and the bumper are kept from the game
   (through its XInput call) so the character stays put and the camera
   still; with the bumper up the sticks reach the game as usual. `full

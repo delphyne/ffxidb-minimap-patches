@@ -540,8 +540,9 @@ impl Overlay {
         }
     }
 
-    /// Once a frame with the full map on: the left stick pans it and the
-    /// right stick's vertical axis zooms it about the screen centre, both
+    /// Once a frame with the full map on: the left stick pans it (the map
+    /// slides the way the stick points, like a drag) and the right stick's
+    /// vertical axis zooms it about the screen centre, both
     /// scaled by the time since the last frame (like the game's own map).
     /// With a hold button set, only while it is down (the sticks are the
     /// game's otherwise); the button is seen through the XInput intercept
@@ -567,11 +568,12 @@ impl Overlay {
         }
         let secs = dt as f32 / 1000.0;
         if lx != 0.0 || ly != 0.0 {
-            // the view moves the way the stick points: up shows more of the
-            // north, so the view centre (map px) goes up
+            // the map moves the way the stick points, like a drag: pushing
+            // up slides the map up the screen, so the view centre (map px,
+            // y down) goes down the map
             let z = self.full.zoom.max(full::MIN_ZOOM);
-            self.full.center.0 += lx * PAD_PAN_PX_PER_S * secs / z;
-            self.full.center.1 -= ly * PAD_PAN_PX_PER_S * secs / z;
+            self.full.center.0 -= lx * PAD_PAN_PX_PER_S * secs / z;
+            self.full.center.1 += ly * PAD_PAN_PX_PER_S * secs / z;
         }
         if ry != 0.0 {
             let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
@@ -2132,18 +2134,19 @@ pub mod tests {
         let pan = o.full.center;
         o.map_gate(&mut h);
         assert_eq!(o.full.center, pan, "the first frame only starts the clock");
-        // 100 ms of full right: 150 screen px of view travel, in map px
+        // 100 ms of full right: the map slides 150 screen px right, so the
+        // view centre goes left (west) by that in map px, like a drag
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert!((o.full.center.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert!((o.full.center.0 - (pan.0 - 150.0 / z)).abs() < 1e-3);
         assert_eq!(o.full.center.1, pan.1);
-        // up moves the view up (the pan goes negative in y)
+        // up slides the map up the screen: the centre goes down the map
         let pan = o.full.center;
         h.sticks = Some([0.0, 1.0, 0.0, 0.0]);
         h.now_ms += 50;
         o.map_gate(&mut h);
         assert_eq!(o.full.center.0, pan.0);
-        assert!((o.full.center.1 - (pan.1 - 75.0 / z)).abs() < 1e-3);
+        assert!((o.full.center.1 - (pan.1 + 75.0 / z)).abs() < 1e-3);
         // inside the dead zone: nothing; a stall is capped at 100 ms
         let pan = o.full.center;
         h.sticks = Some([0.15, -0.15, 0.0, 0.0]);
@@ -2154,7 +2157,7 @@ pub mod tests {
         h.now_ms += 5000;
         o.map_gate(&mut h);
         assert!(
-            (o.full.center.0 - (pan.0 - 150.0 / z)).abs() < 1e-3,
+            (o.full.center.0 - (pan.0 + 150.0 / z)).abs() < 1e-3,
             "capped stall"
         );
         // right stick up zooms in about the screen centre, down zooms out
@@ -2206,7 +2209,7 @@ pub mod tests {
         h.buttons = Some(0x1200);
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert!((o.full.center.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert!((o.full.center.0 - (pan.0 - 150.0 / z)).abs() < 1e-3);
         assert!((o.full.zoom - z * PAD_ZOOM_PER_S.powf(0.1)).abs() < 1e-3);
         // a changed chord reaches the intercept at the next capture call
         o.full_exit(&mut h);
