@@ -696,6 +696,7 @@ mod tests {
         let mut o = Overlay::default();
         let mut h = MockHost::typical();
         h.screen = Some((1000.0, 500.0));
+        h.view.ppu = 1.0; // a stock view to grow: the geometry is known
         h.minimap = Some(crate::marker::Minimap {
             center: (500.0, 250.0),
             u_per_map_px: 1.0 / 512.0,
@@ -712,15 +713,17 @@ mod tests {
         assert!((o.full.zoom - z * full::CMD_STEP).abs() < 1e-4);
         assert!(o.handle_command(&mut h, &toks("fs zoom-")));
         assert!((o.full.zoom - z).abs() < 1e-4);
+        assert!(o.handle_command(&mut h, &toks("full player")));
+        assert_eq!(o.full.center, (256.0, 256.0), "at the fit there is no room");
+        assert!(o.handle_command(&mut h, &toks("full zoom 200")));
+        assert_eq!(o.full_cfg.zoom, 200);
+        assert_eq!(h.saves, 1);
+        assert!((o.full.zoom - 2.0 * z).abs() < 1e-4, "applies while on");
         o.full.center = (3.0, 4.0);
         assert!(o.handle_command(&mut h, &toks("full player")));
         assert_eq!(o.full.center, (300.6, 180.2), "the player's map position");
         assert!(o.handle_command(&mut h, &toks("full center")));
         assert_eq!(o.full.center, (256.0, 256.0));
-        assert!(o.handle_command(&mut h, &toks("full zoom 200")));
-        assert_eq!(o.full_cfg.zoom, 200);
-        assert_eq!(h.saves, 1);
-        assert!((o.full.zoom - 2.0 * z).abs() < 1e-4, "applies while on");
         assert!(o.handle_command(&mut h, &toks("full zoom 99999")));
         assert_eq!(h.printed.last().unwrap(), MSG_FULL_BAD);
         assert!(o.handle_command(&mut h, &toks("full debug")));

@@ -49,9 +49,12 @@ enabled):
   a full-screen map drawn over everything else: the same renderer, so the
   map image, entity dots, hover labels, ranges, the tracking marker and the
   points of interest all come along, without the ring, and the screen
-  outside the map image shows the game (the stock renderer fills it with
+  outside the map shows the game (the stock renderer fills it with
   black; the full map makes that border transparent). The map is seen
-  through a centred square the height of the screen; `full mask
+  through a centred square the height of the screen, and the square is
+  kept on the map image: panning stops at the image's edges and zooming
+  out stops where the image just fills it, like the game's own map, so
+  no gap opens inside it; `full mask
   <fraction>` (saved, default 1) shrinks that window apart from the
   zoom, `0.5` being a square half the screen's height, still centred,
   and values above 1 can cover a wide screen again. Drag with

@@ -87,6 +87,12 @@ pub fn geometry(screen: (f32, f32), ppu: f32, zoom: f32, opacity: u8, mask: f32)
     })
 }
 
+/// The least zoom at which the map image fills a frame of `side` screen
+/// px, so no gap opens inside the frame.
+pub fn min_zoom(side: f32) -> f32 {
+    (side / MAP_PX).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
 /// A stick after a radial dead zone of `dz` (fraction of full deflection):
 /// zero inside it, rescaled so the zone's edge is zero and full deflection
 /// stays 1 (the magnitude is capped at 1 either way).
@@ -149,6 +155,7 @@ impl Full {
     /// Put the map image's centre at the view centre.
     pub fn center_map(&mut self) {
         self.center = (MAP_PX * 0.5, MAP_PX * 0.5);
+        self.constrain();
     }
 
     /// Put the player (at the given map position, when known) at the view
@@ -156,11 +163,32 @@ impl Full {
     pub fn center_player(&mut self, player: Option<(f32, f32)>) {
         if let Some(p) = player {
             self.center = p;
+            self.constrain();
         }
     }
 
     pub fn set_zoom(&mut self, z: f32) {
         self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.constrain();
+    }
+
+    /// The frame's side in screen px, once the geometry is known.
+    pub fn frame_px(&self) -> Option<f32> {
+        self.view.map(|v| v.frame.0 * v.ppu)
+    }
+
+    /// Keep the frame on the map image, as the game's own map does: the
+    /// zoom no less than fills the frame, the centre no nearer an image
+    /// edge than half the frame, so no gap opens inside it. Nothing until
+    /// the geometry is known (the first frame applies it).
+    pub fn constrain(&mut self) {
+        let Some(side) = self.frame_px() else {
+            return;
+        };
+        self.zoom = self.zoom.max(min_zoom(side));
+        let half = (side / (2.0 * self.zoom)).min(MAP_PX * 0.5);
+        self.center.0 = self.center.0.clamp(half, MAP_PX - half);
+        self.center.1 = self.center.1.clamp(half, MAP_PX - half);
     }
 
     /// Zoom by `factor` keeping the map point under `at` (screen px) still.
@@ -172,11 +200,13 @@ impl Full {
             self.center.0 += (at.0 - v.center.0) * k;
             self.center.1 += (at.1 - v.center.1) * k;
         }
+        self.constrain();
     }
 
     /// A mouse event while the mode is on. Returns true when consumed: a
-    /// left drag pans (the map follows the pointer), the wheel zooms about
-    /// the pointer. `flag` set means another handler already took it.
+    /// left drag pans (the map follows the pointer, as far as the frame
+    /// stays on the image), the wheel zooms about the pointer. `flag` set
+    /// means another handler already took it.
     pub fn mouse(&mut self, kind: u32, delta: i32, flag: u32, pos: (f32, f32)) -> bool {
         if !self.on || flag != 0 {
             return false;
@@ -195,6 +225,7 @@ impl Full {
                 self.center.0 -= (pos.0 - self.last_mouse.0) / z;
                 self.center.1 -= (pos.1 - self.last_mouse.1) / z;
                 self.last_mouse = pos;
+                self.constrain();
                 true
             }
             MOUSE_UP => {
@@ -362,6 +393,36 @@ mod tests {
         );
         f.on = false;
         assert!(!f.mouse(MOUSE_DOWN, 0, 0, (0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_frame_stays_on_the_map_image() {
+        // the frame is 500 px: at 2 px per map px it shows 250 map px, so
+        // the centre can go no nearer an edge than 125
+        let mut f = full();
+        f.set_zoom(2.0);
+        f.center_player(Some((10.0, 600.0)));
+        assert_eq!(f.center, (125.0, 387.0));
+        assert!(f.mouse(MOUSE_DOWN, 0, 0, (100.0, 100.0)));
+        assert!(f.mouse(MOUSE_MOVE, 0, 0, (-900.0, 1100.0)));
+        assert_eq!(f.center, (387.0, 125.0), "a drag stops at the edge");
+        // zooming out stops where the image just fills the frame, and
+        // pulls the centre in with it
+        f.set_zoom(0.1);
+        assert!(close(f.zoom, 500.0 / 512.0));
+        assert_eq!(f.center, (256.0, 256.0), "the whole map: nothing to pan");
+        assert!(close(min_zoom(1024.0), 2.0));
+        assert_eq!(min_zoom(1.0), MIN_ZOOM);
+        f.set_zoom(2.0);
+        assert!(f.mouse(MOUSE_WHEEL, -120 * 20, 0, (0.0, 0.0)));
+        assert!(close(f.zoom, 500.0 / 512.0), "the wheel too");
+        assert_eq!(f.center, (256.0, 256.0));
+        // without the geometry nothing is known yet: left alone
+        f.view = None;
+        f.set_zoom(0.3);
+        f.center_player(Some((10.0, 600.0)));
+        assert!(close(f.zoom, 0.3));
+        assert_eq!(f.center, (10.0, 600.0));
     }
 
     #[test]

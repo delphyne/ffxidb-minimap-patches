@@ -574,6 +574,7 @@ impl Overlay {
             let z = self.full.zoom.max(full::MIN_ZOOM);
             self.full.center.0 -= lx * PAD_PAN_PX_PER_S * secs / z;
             self.full.center.1 += ly * PAD_PAN_PX_PER_S * secs / z;
+            self.full.constrain();
         }
         if ry != 0.0 {
             let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
@@ -595,10 +596,14 @@ impl Overlay {
             None => host.read_view().opacity,
         };
         let mask = self.full_cfg.mask as f32 / 100.0;
+        // the zoom no less than fills the frame, before the geometry takes
+        // it; the centre is kept on the image once the geometry is known
+        self.full.zoom = self.full.zoom.max(full::min_zoom(screen.1 * mask));
         if let Some(v) = full::geometry(screen, ppu, self.full.zoom, opacity, mask) {
             host.set_view(&v);
             host.set_square_flag(true);
             self.full.view = Some(v);
+            self.full.constrain();
         }
     }
 
@@ -1977,7 +1982,11 @@ pub mod tests {
         o.full_cfg.mask = 200;
         o.map_gate(&mut h);
         assert!((h.view.diameter * h.view.ppu - 1000.0).abs() < 1e-3);
-        assert_eq!(o.full.zoom, z, "the zoom is untouched");
+        // the wider frame must still be filled by the image: the zoom
+        // rises to the frame's fit (and the geometry already carries it)
+        assert!((o.full.zoom - 1000.0 / 512.0).abs() < 1e-4, "zoom raised");
+        assert!((h.view.u_per_screen_px - 1.0 / 1000.0).abs() < 1e-9);
+        assert_eq!(o.full.center, (256.0, 256.0));
         o.full_exit(&mut h);
     }
 
@@ -2123,6 +2132,7 @@ pub mod tests {
     fn sticks_pan_and_zoom_the_full_map_and_are_captured_while_it_is_on() {
         let (mut o, mut h) = with_full();
         o.full_cfg.hold_button = 0;
+        o.full_cfg.zoom = 200; // room to pan: the fit has none
         h.now_ms = 5000;
         h.sticks = Some([1.0, 0.0, 0.0, 0.0]);
         o.map_gate(&mut h);
@@ -2188,6 +2198,7 @@ pub mod tests {
     fn sticks_work_only_behind_the_hold_button_when_one_is_set() {
         let (mut o, mut h) = with_full();
         assert_eq!(o.full_cfg.hold_button, 0x0200, "rb by default");
+        o.full_cfg.zoom = 200;
         h.now_ms = 5000;
         h.sticks = Some([1.0, 0.0, 0.0, 1.0]);
         o.full_enter(&mut h);

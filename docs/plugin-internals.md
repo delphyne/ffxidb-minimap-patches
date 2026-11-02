@@ -362,7 +362,12 @@ first version kept the offset from the player instead, so the view
 walked with the player (2026-11-01). It opens centred on the map image
 (so at the fit zoom the whole map sits top-to-bottom, centred
 horizontally); `full center` returns there, `full player` puts the
-player at the centre once. The stock
+player at the centre once. The frame is kept on the image as the game's
+own map keeps its window (`Full::constrain`, after every pan and zoom
+and at `apply_full` each frame): the zoom no less than `min_zoom(side)`
+= frame side / 512, the centre within half the frame (map px) of the
+image's edges, so no gap shows inside the frame (2026-11-01; before,
+the border past the image showed through, transparent). The stock
 view is saved on entry and written back on exit (`//ffxidb full off`,
 unload); a stock `pos`/`scale`/`zoom` command issued while the full map
 is on is overwritten each frame and not reflected in the saved copy.
@@ -377,7 +382,7 @@ would corrupt the saved settings while the full map is on, so the
 ebx,esp; sub esp,8`) hands every event to the Rust side first: with the
 full map on, a left drag pans (`pan -= delta / z`), the wheel zooms about
 the pointer (`z *= 1.15^notches`, the map point under the pointer kept
-still), the consumed event is answered "handled" (`al = 1`, as the stock
+still), both as far as the frame stays on the image, the consumed event is answered "handled" (`al = 1`, as the stock
 does) without the stock handler, and the pointer position is stored by
 the patch so hover labels and pointer coordinates keep working. The
 `delta` argument's scale is unverified (treated as notches of 120, or
