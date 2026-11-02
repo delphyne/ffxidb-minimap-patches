@@ -133,15 +133,15 @@ pub trait Host {
     fn widescan_tracking(&mut self) -> Option<Tracking>;
 
     // --- the game's gamepad state -------------------------------------------
-    /// The logical buttons held this poll (`pad::read_held`), or None when
-    /// the client build is not matched or there is no input object yet.
-    fn pad_held(&mut self) -> Option<u64>;
     /// The sticks, left x, left y, right x, right y, each -1..1 with up and
     /// right positive; None when no pad state can be read.
     fn pad_sticks(&mut self) -> Option<[f32; 4]>;
     /// The raw XInput buttons (`pad::XINPUT_BUTTONS` bits) of the last pad
     /// read, or None when the pad is not read through the XInput intercept.
     fn pad_buttons(&mut self) -> Option<u16>;
+    /// Put the XInput intercept in place without capturing anything, so
+    /// `pad_buttons` can report (for `full pad` with the map closed).
+    fn pad_listen(&mut self);
     /// While on, the sticks are withheld from the game (they would walk the
     /// character and turn the camera under the full map): always with
     /// `hold` 0, else only while the raw XInput button(s) in `hold` are

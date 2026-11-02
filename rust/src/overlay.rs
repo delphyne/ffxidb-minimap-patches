@@ -141,8 +141,10 @@ pub struct Overlay {
     pub key_watch: bool,
     /// `full pad`: print the gamepad buttons as they are pressed.
     pub pad_watch: bool,
-    /// The gamepad's held mask last frame (presses are its rising edges).
-    pub pad_prev: u64,
+    /// The raw XInput buttons last frame (presses are the rising edges);
+    /// None until the intercept has reported once, so the first state seen
+    /// seeds rather than counts.
+    pub pad_prev: Option<u16>,
     /// When the sticks were last applied to the full map (None: not since
     /// it opened), for frame timing.
     pub stick_ms: Option<u32>,
@@ -176,7 +178,7 @@ impl Default for Overlay {
             key_held: false,
             key_watch: false,
             pad_watch: false,
-            pad_prev: 0,
+            pad_prev: None,
             stick_ms: None,
             marker: MarkerLast::default(),
             icons_last: IconsLast::default(),
@@ -459,34 +461,40 @@ impl Overlay {
     // --- the full-screen map -----------------------------------------------
 
     /// Once a frame: the gamepad's new presses close the full map on its
-    /// cancel button (and are printed while `full pad` is on). The game
+    /// cancel button (and are printed while `full pad` is on). The buttons
+    /// are the raw XInput ones through the intercept, the same the hold
+    /// button is read from (so a DirectInput pad has neither). The game
     /// has already acted on the press by now, so it is not blocked.
     fn pad_tick(&mut self, host: &mut impl Host) {
         if !self.full.on && !self.pad_watch {
-            self.pad_prev = 0;
+            self.pad_prev = None;
             return;
         }
-        let Some(held) = host.pad_held() else {
-            self.pad_prev = 0;
+        let Some(held) = host.pad_buttons() else {
+            self.pad_prev = None;
             return;
         };
-        let pressed = held & !self.pad_prev;
-        self.pad_prev = held;
+        let pressed = match self.pad_prev {
+            Some(prev) => held & !prev,
+            None => 0, // first sight: a button already down is not a press
+        };
+        self.pad_prev = Some(held);
         if pressed == 0 {
             return;
         }
         if self.pad_watch {
-            let b: Vec<String> = crate::pad::bits(pressed)
-                .iter()
-                .map(u32::to_string)
+            let names: Vec<String> = (0..16)
+                .map(|b| 1u16 << b)
+                .filter(|m| pressed & m != 0)
+                .map(crate::pad::xinput_button_name)
                 .collect();
             host.print(&format!(
-                "  pad pressed: button {} (held mask {held:#x})",
-                b.join(", ")
+                "  pad pressed: {} (held {held:#06x})",
+                names.join(", ")
             ));
         }
         let cancel = self.full_cfg.cancel_button;
-        if self.full.on && cancel < 64 && pressed & (1u64 << cancel) != 0 {
+        if self.full.on && cancel != 0 && pressed & cancel != 0 {
             self.set_full(host, false);
         }
     }
@@ -519,10 +527,10 @@ impl Overlay {
         let secs = dt as f32 / 1000.0;
         if lx != 0.0 || ly != 0.0 {
             // the view moves the way the stick points: up shows more of the
-            // north, so the pan (view centre from the player, map px) goes up
+            // north, so the view centre (map px) goes up
             let z = self.full.zoom.max(full::MIN_ZOOM);
-            self.full.pan.0 += lx * PAD_PAN_PX_PER_S * secs / z;
-            self.full.pan.1 -= ly * PAD_PAN_PX_PER_S * secs / z;
+            self.full.center.0 += lx * PAD_PAN_PX_PER_S * secs / z;
+            self.full.center.1 -= ly * PAD_PAN_PX_PER_S * secs / z;
         }
         if ry != 0.0 {
             let at = self.full.view.map_or((0.0, 0.0), |v| v.center);
@@ -580,11 +588,10 @@ impl Overlay {
         let square = host.square_flag();
         let screen = host.screen_size();
         let zoom = self.opening_zoom(screen);
-        let player = host.player_map_pos();
-        self.full.enter(stock, square, screen, zoom, player);
+        self.full.enter(stock, square, screen, zoom);
         self.apply_full(host);
         // buttons already down (the one that opened the map, say) are not presses
-        self.pad_prev = host.pad_held().unwrap_or(0);
+        self.pad_prev = host.pad_buttons();
         self.stick_ms = None;
         host.pad_capture(true, self.full_cfg.hold_button);
     }
@@ -623,13 +630,21 @@ impl Overlay {
     }
 
     /// The `pan` hook: RenderImpl has just stored the player's texture
-    /// position as the view centre; move it by the pan.
+    /// position as the view centre; move it to the pinned centre. The
+    /// offset is kept for the frame bind, which undoes it for the marker.
     pub fn pan(&mut self, host: &mut impl Host) {
         if !self.full.on {
             return;
         }
-        let u = host.minimap().u_per_map_px;
-        host.shift_center_uv(self.full.pan.0 * u, self.full.pan.1 * u);
+        let mm = host.minimap();
+        let u = mm.u_per_map_px;
+        if !(u > 0.0) {
+            return;
+        }
+        let player = (mm.player_uv.0 / u, mm.player_uv.1 / u);
+        let pan = (self.full.center.0 - player.0, self.full.center.1 - player.1);
+        self.full.pan = pan;
+        host.shift_center_uv(pan.0 * u, pan.1 * u);
     }
 
     /// The `mouse` hook: own the mouse while the full map is on. A consumed
@@ -853,9 +868,10 @@ pub mod tests {
         /// the game's points of interest with their availability
         pub poi: Option<Vec<(crate::poi::Entry, bool)>>,
         pub poi_queries: Vec<(u16, u32)>,
-        pub pad: Option<u64>,
         pub sticks: Option<[f32; 4]>,
         pub buttons: Option<u16>,
+        /// `pad_listen` calls
+        pub listens: u32,
         /// every `pad_capture` call
         pub captures: Vec<bool>,
         /// the hold mask of the last `pad_capture` call
@@ -972,14 +988,14 @@ pub mod tests {
         fn widescan_tracking(&mut self) -> Option<Tracking> {
             self.tracking
         }
-        fn pad_held(&mut self) -> Option<u64> {
-            self.pad
-        }
         fn pad_sticks(&mut self) -> Option<[f32; 4]> {
             self.sticks
         }
         fn pad_buttons(&mut self) -> Option<u16> {
             self.buttons
+        }
+        fn pad_listen(&mut self) {
+            self.listens += 1;
         }
         fn pad_capture(&mut self, on: bool, hold: u16) {
             self.captures.push(on);
@@ -1853,11 +1869,7 @@ pub mod tests {
             "the quad grows in units to a square on the height"
         );
         assert!((v.left - 250.0).abs() < 1e-3 && v.top.abs() < 1e-3);
-        assert_eq!(
-            o.full.pan,
-            (256.0 - 300.6, 256.0 - 180.2),
-            "centred on the map"
-        );
+        assert_eq!(o.full.center, (256.0, 256.0), "centred on the map");
         assert!(h.square, "square clip covers the whole quad");
         assert_eq!(o.full.view, Some(v));
         // every frame re-applies (the stock may have reset the fields)
@@ -1968,15 +1980,29 @@ pub mod tests {
         assert!(!o.mouse(&mut h, crate::full::MOUSE_DOWN, 0, 0, (10.0, 10.0)));
         o.full_enter(&mut h);
         o.full.set_zoom(2.0);
-        o.full.center_player();
+        // the player is at map px (300, 180) in the stock's stored uv
+        o.full.center = (300.0, 180.0);
         assert!(o.mouse(&mut h, crate::full::MOUSE_DOWN, 0, 0, (10.0, 10.0)));
         assert!(o.mouse(&mut h, crate::full::MOUSE_MOVE, 0, 0, (30.0, 10.0)));
         assert_eq!(h.mouse_set, vec![(10.0, 10.0), (30.0, 10.0)]);
-        assert!((o.full.pan.0 + 10.0).abs() < 1e-4);
+        assert!((o.full.center.0 - 290.0).abs() < 1e-4);
         o.pan(&mut h);
         assert_eq!(h.center_shifts.len(), 1);
         assert!((h.center_shifts[0].0 + 10.0 / 512.0).abs() < 1e-6);
         assert_eq!(h.center_shifts[0].1, 0.0);
+        assert!((o.full.pan.0 + 10.0).abs() < 1e-4 && o.full.pan.1 == 0.0);
+        // the player walks 10 map px east: the centre stays put, so the
+        // shift from the player grows to 20 (pinned, not following)
+        let mut mm = h.minimap.unwrap();
+        mm.player_uv = (310.0 / 512.0, 180.0 / 512.0);
+        h.minimap = Some(mm);
+        o.pan(&mut h);
+        assert!((h.center_shifts[1].0 + 20.0 / 512.0).abs() < 1e-6);
+        assert!((o.full.pan.0 + 20.0).abs() < 1e-4);
+        assert!((o.full.center.0 - 290.0).abs() < 1e-4);
+        mm.player_uv = (300.0 / 512.0, 180.0 / 512.0);
+        h.minimap = Some(mm);
+        o.pan(&mut h);
         // the marker: the frame origin moves by minus the pan in screen px
         // (2 px per map px here) at the frame bind, and is put back at the
         // render tail; the mask bind does nothing
@@ -2045,32 +2071,32 @@ pub mod tests {
         assert_eq!(h.captures, vec![true]);
         assert_eq!(h.hold, Some(0));
         let z = o.full.zoom;
-        let pan = o.full.pan;
+        let pan = o.full.center;
         o.map_gate(&mut h);
-        assert_eq!(o.full.pan, pan, "the first frame only starts the clock");
+        assert_eq!(o.full.center, pan, "the first frame only starts the clock");
         // 100 ms of full right: 150 screen px of view travel, in map px
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert!((o.full.pan.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
-        assert_eq!(o.full.pan.1, pan.1);
+        assert!((o.full.center.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert_eq!(o.full.center.1, pan.1);
         // up moves the view up (the pan goes negative in y)
-        let pan = o.full.pan;
+        let pan = o.full.center;
         h.sticks = Some([0.0, 1.0, 0.0, 0.0]);
         h.now_ms += 50;
         o.map_gate(&mut h);
-        assert_eq!(o.full.pan.0, pan.0);
-        assert!((o.full.pan.1 - (pan.1 - 75.0 / z)).abs() < 1e-3);
+        assert_eq!(o.full.center.0, pan.0);
+        assert!((o.full.center.1 - (pan.1 - 75.0 / z)).abs() < 1e-3);
         // inside the dead zone: nothing; a stall is capped at 100 ms
-        let pan = o.full.pan;
+        let pan = o.full.center;
         h.sticks = Some([0.15, -0.15, 0.0, 0.0]);
         h.now_ms += 5000;
         o.map_gate(&mut h);
-        assert_eq!(o.full.pan, pan);
+        assert_eq!(o.full.center, pan);
         h.sticks = Some([-1.0, 0.0, 0.0, 0.0]);
         h.now_ms += 5000;
         o.map_gate(&mut h);
         assert!(
-            (o.full.pan.0 - (pan.0 - 150.0 / z)).abs() < 1e-3,
+            (o.full.center.0 - (pan.0 - 150.0 / z)).abs() < 1e-3,
             "capped stall"
         );
         // right stick up zooms in about the screen centre, down zooms out
@@ -2084,11 +2110,11 @@ pub mod tests {
         o.map_gate(&mut h);
         assert!((o.full.zoom - z).abs() < 1e-3);
         // no pad state at all: nothing moves
-        let pan = o.full.pan;
+        let pan = o.full.center;
         h.sticks = None;
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert_eq!(o.full.pan, pan);
+        assert_eq!(o.full.center, pan);
         // closing hands the sticks back
         o.full_exit(&mut h);
         assert_eq!(h.captures, vec![true, false]);
@@ -2106,23 +2132,23 @@ pub mod tests {
         o.full_enter(&mut h);
         assert_eq!(h.hold, Some(0x0200), "the intercept is told the chord");
         o.map_gate(&mut h);
-        let (z, pan) = (o.full.zoom, o.full.pan);
+        let (z, pan) = (o.full.zoom, o.full.center);
         // no intercept (a DirectInput pad): the button cannot be seen, so
         // the sticks are left to the game
         h.buttons = None;
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert_eq!((o.full.zoom, o.full.pan), (z, pan));
+        assert_eq!((o.full.zoom, o.full.center), (z, pan));
         // the button up: the sticks are the game's
         h.buttons = Some(0x1000);
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert_eq!((o.full.zoom, o.full.pan), (z, pan));
+        assert_eq!((o.full.zoom, o.full.center), (z, pan));
         // the button down: they pan and zoom, timed from the last frame
         h.buttons = Some(0x1200);
         h.now_ms += 100;
         o.map_gate(&mut h);
-        assert!((o.full.pan.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
+        assert!((o.full.center.0 - (pan.0 + 150.0 / z)).abs() < 1e-3);
         assert!((o.full.zoom - z * PAD_ZOOM_PER_S.powf(0.1)).abs() < 1e-3);
         // a changed chord reaches the intercept at the next capture call
         o.full_exit(&mut h);
@@ -2134,33 +2160,41 @@ pub mod tests {
     #[test]
     fn cancel_button_press_shuts_the_full_map() {
         let (mut o, mut h) = with_full();
-        o.full_cfg.cancel_button = 9;
-        h.pad = Some(1 << 9);
+        o.full_cfg.cancel_button = 0x2000; // b, as the hold button names it
+        h.buttons = Some(0x2000);
         assert!(!o.map_gate(&mut h), "off: the pad is not read");
-        assert_eq!(o.pad_prev, 0);
+        assert_eq!(o.pad_prev, None);
         o.full_enter(&mut h);
         o.map_gate(&mut h);
         assert!(o.full.on, "already held when the map opened: not a press");
-        h.pad = Some(0);
+        h.buttons = Some(0);
         o.map_gate(&mut h);
-        h.pad = Some((1 << 9) | (1 << 12));
+        h.buttons = Some(0x2000 | 0x1000);
         o.map_gate(&mut h);
         assert!(!o.full.on, "a fresh press closes it");
-        // another button, with the watch on, is printed and ignored
+        // another button, with the watch on, is printed by name and ignored
         o.full_enter(&mut h);
         o.pad_watch = true;
-        h.pad = Some((1 << 9) | (1 << 12) | (1 << 33));
+        h.buttons = Some(0x2000 | 0x1000 | 0x0010);
         o.map_gate(&mut h);
         assert!(o.full.on);
         assert_eq!(
             h.printed.last().unwrap(),
-            "  pad pressed: button 33 (held mask 0x200001200)"
+            "  pad pressed: start (held 0x3010)"
         );
-        // no button configured, no input object: nothing happens
-        o.full_cfg.cancel_button = crate::offsets::pad::NO_BUTTON;
-        h.pad = None;
+        // the intercept drops out (no XInput read yet): the next state seen
+        // seeds again, so a button down then is not a press
+        h.buttons = None;
         o.map_gate(&mut h);
-        h.pad = Some(1 << 9);
+        assert_eq!(o.pad_prev, None);
+        h.buttons = Some(0x2000);
+        o.map_gate(&mut h);
+        assert!(o.full.on, "first sight after a gap is not a press");
+        // no button configured: nothing happens
+        o.full_cfg.cancel_button = 0;
+        h.buttons = Some(0);
+        o.map_gate(&mut h);
+        h.buttons = Some(0x2000);
         o.map_gate(&mut h);
         assert!(o.full.on);
     }

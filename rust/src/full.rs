@@ -3,8 +3,8 @@
 //! and no frame, panned by dragging and zoomed with the wheel.
 //! Everything the stock renderer draws (map, dots, labels, ranges) comes
 //! along for free; the patch only rewrites the view fields every frame,
-//! shifts the view centre by the pan (the `pan` hook, right after
-//! RenderImpl stores the player's texture position), and owns the mouse
+//! moves the view centre from the player, where RenderImpl has just put
+//! it, to the pinned map point (the `pan` hook), and owns the mouse
 //! while the mode is on (the `mouse` hook at MouseImpl's entry). Pure
 //! geometry and input logic; the overlay applies it through the host.
 //!
@@ -105,7 +105,12 @@ pub struct Full {
     pub on: bool,
     /// This session's zoom, screen px per map px.
     pub zoom: f32,
-    /// The view centre's offset from the player, map px.
+    /// The view centre, map px: pinned, so the player's dot moves across
+    /// it (the stock renderer centres on the player every frame; the pan
+    /// hook moves the centre here).
+    pub center: (f32, f32),
+    /// This frame's offset from the player to `center`, map px, as the
+    /// pan hook computed it; the frame bind undoes it in screen px.
     pub pan: (f32, f32),
     pub dragging: bool,
     pub last_mouse: (f32, f32),
@@ -118,15 +123,8 @@ pub struct Full {
 impl Full {
     /// Start the mode: remember the stock state, take the zoom (0 = fit),
     /// centre the view on the map image (so the whole map sits centred on
-    /// screen at the fit zoom) when the player's map position is known.
-    pub fn enter(
-        &mut self,
-        stock: View,
-        square: bool,
-        screen: Option<(f32, f32)>,
-        zoom: f32,
-        player: Option<(f32, f32)>,
-    ) {
+    /// screen at the fit zoom).
+    pub fn enter(&mut self, stock: View, square: bool, screen: Option<(f32, f32)>, zoom: f32) {
         self.on = true;
         self.saved = Some((stock, square));
         self.dragging = false;
@@ -136,7 +134,8 @@ impl Full {
             screen.map_or(2.0, fit_zoom)
         };
         self.view = None;
-        self.center_map(player);
+        self.pan = (0.0, 0.0);
+        self.center_map();
     }
 
     /// Stop the mode; returns what to restore.
@@ -147,18 +146,17 @@ impl Full {
         self.saved.take()
     }
 
-    /// Put the map image's centre at the view centre (no pan when the
-    /// player's position is unknown).
-    pub fn center_map(&mut self, player: Option<(f32, f32)>) {
-        self.pan = match player {
-            Some((px, py)) => (MAP_PX * 0.5 - px, MAP_PX * 0.5 - py),
-            None => (0.0, 0.0),
-        };
+    /// Put the map image's centre at the view centre.
+    pub fn center_map(&mut self) {
+        self.center = (MAP_PX * 0.5, MAP_PX * 0.5);
     }
 
-    /// Put the player at the view centre.
-    pub fn center_player(&mut self) {
-        self.pan = (0.0, 0.0);
+    /// Put the player (at the given map position, when known) at the view
+    /// centre, once: the view stays there as the player walks on.
+    pub fn center_player(&mut self, player: Option<(f32, f32)>) {
+        if let Some(p) = player {
+            self.center = p;
+        }
     }
 
     pub fn set_zoom(&mut self, z: f32) {
@@ -171,8 +169,8 @@ impl Full {
         self.set_zoom(old * factor);
         if let Some(v) = self.view {
             let k = 1.0 / old - 1.0 / self.zoom;
-            self.pan.0 += (at.0 - v.center.0) * k;
-            self.pan.1 += (at.1 - v.center.1) * k;
+            self.center.0 += (at.0 - v.center.0) * k;
+            self.center.1 += (at.1 - v.center.1) * k;
         }
     }
 
@@ -194,8 +192,8 @@ impl Full {
                     return false;
                 }
                 let z = self.zoom.max(MIN_ZOOM);
-                self.pan.0 -= (pos.0 - self.last_mouse.0) / z;
-                self.pan.1 -= (pos.1 - self.last_mouse.1) / z;
+                self.center.0 -= (pos.0 - self.last_mouse.0) / z;
+                self.center.1 -= (pos.1 - self.last_mouse.1) / z;
                 self.last_mouse = pos;
                 true
             }
@@ -299,7 +297,7 @@ mod tests {
 
     fn full() -> Full {
         let mut f = Full::default();
-        f.enter(View::default(), false, Some((1000.0, 500.0)), 0.0, None);
+        f.enter(View::default(), false, Some((1000.0, 500.0)), 0.0);
         f.view = geometry((1000.0, 500.0), 1.0, f.zoom, 0xff, 1.0);
         f
     }
@@ -318,27 +316,25 @@ mod tests {
             opacity: 0xcc,
         };
         let mut f = Full::default();
-        f.enter(
-            stock,
-            true,
-            Some((1000.0, 500.0)),
-            0.0,
-            Some((300.0, 180.0)),
-        );
+        f.center = (1.0, 2.0);
+        f.pan = (3.0, 4.0);
+        f.enter(stock, true, Some((1000.0, 500.0)), 0.0);
         assert!(f.on);
         assert!(close(f.zoom, 500.0 / 512.0));
-        assert_eq!(f.pan, (-44.0, 76.0), "view centre at the map's centre");
-        f.enter(stock, true, Some((1000.0, 500.0)), 3.0, None);
+        assert_eq!(f.center, (256.0, 256.0), "view centre at the map's centre");
+        assert_eq!(f.pan, (0.0, 0.0), "no frame yet");
+        f.enter(stock, true, Some((1000.0, 500.0)), 3.0);
         assert!(close(f.zoom, 3.0));
-        assert_eq!(f.pan, (0.0, 0.0), "no player position: no pan");
-        f.enter(stock, true, None, 0.0, None);
+        f.enter(stock, true, None, 0.0);
         assert!(close(f.zoom, 2.0), "no screen size yet: a sane default");
-        f.enter(stock, true, None, 1000.0, None);
+        f.enter(stock, true, None, 1000.0);
         assert!(close(f.zoom, MAX_ZOOM));
-        f.center_map(Some((256.0, 200.0)));
-        assert_eq!(f.pan, (0.0, 56.0));
-        f.center_player();
-        assert_eq!(f.pan, (0.0, 0.0));
+        f.center_player(Some((300.0, 180.0)));
+        assert_eq!(f.center, (300.0, 180.0), "the player, once");
+        f.center_player(None);
+        assert_eq!(f.center, (300.0, 180.0), "unknown position: unchanged");
+        f.center_map();
+        assert_eq!(f.center, (256.0, 256.0));
         f.dragging = true;
         assert_eq!(f.exit(), Some((stock, true)));
         assert!(!f.on && !f.dragging);
@@ -357,7 +353,7 @@ mod tests {
         assert!(f.mouse(MOUSE_MOVE, 0, 0, (140.0, 90.0)));
         // the map followed the pointer: 40 px right = 20 map px, so the
         // view centre moved 20 map px left
-        assert!(close(f.pan.0, -20.0) && close(f.pan.1, 5.0));
+        assert!(close(f.center.0, 236.0) && close(f.center.1, 261.0));
         assert!(f.mouse(MOUSE_UP, 0, 0, (140.0, 90.0)));
         assert!(!f.mouse(MOUSE_UP, 0, 0, (140.0, 90.0)), "no drag to end");
         assert!(
@@ -375,9 +371,13 @@ mod tests {
         // pointer 100 px right of the centre (500, 250)
         assert!(f.mouse(MOUSE_WHEEL, 120, 0, (600.0, 250.0)));
         assert!(close(f.zoom, 2.0 * WHEEL_STEP));
-        // the map point under the pointer stays: pan.x = 100 * (1/2 - 1/2.3)
-        assert!(close(f.pan.0, 100.0 * (0.5 - 1.0 / (2.0 * WHEEL_STEP))));
-        assert!(close(f.pan.1, 0.0));
+        // the map point under the pointer stays: the centre moves right by
+        // 100 * (1/2 - 1/2.3) map px
+        assert!(close(
+            f.center.0,
+            256.0 + 100.0 * (0.5 - 1.0 / (2.0 * WHEEL_STEP))
+        ));
+        assert!(close(f.center.1, 256.0));
         let z = f.zoom;
         assert!(f.mouse(MOUSE_WHEEL, -1, 0, (500.0, 250.0)));
         assert!(

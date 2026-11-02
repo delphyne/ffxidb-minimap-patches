@@ -57,7 +57,9 @@ enabled):
   and values above 1 can cover a wide screen again. Drag with
   the mouse to pan, use the wheel to zoom about the pointer; `full zoom+`
   / `zoom-` and `full center` do the same from the keyboard (bind them
-  with Windower's `bind`). It opens showing the whole map (the fit is the
+  with Windower's `bind`); `full player` puts you at the centre. The view
+  stays where it is put as you move, your dot crossing it like on the
+  game's own map. It opens showing the whole map (the fit is the
   screen's smaller side, whatever the mask); `full zoom <percent of fit>`
   sets the opening zoom and persists as a `<Full>` block.
   `full opacity <percent>` gives the full map an opacity of its own (the
@@ -71,9 +73,13 @@ enabled):
   hooks: MouseImpl's entry (the full map owns the mouse while it is on) and
   RenderImpl's view-centre store (the pan). Escape closes it (`full
   closekey <DirectInput code>` to change, 0 for none; the plugin's OnKey
-  vtable slot is repointed for this), and so can a gamepad button: run
-  `full pad`, press your cancel button, note the index it prints, then
-  `full cancelbutton <index>` (saved). On a gamepad, while the right
+  vtable slot is repointed for this), and so can a gamepad button:
+  `full cancelbutton <button>` (saved; the same names as `holdbutton`
+  below, `b` say, or `none`; `full pad` prints the names as you press
+  them). It is seen through the game's XInput call like the bumper, so a
+  DirectInput pad cannot close it; a `<CancelButton>` saved by an earlier
+  build as a number no longer loads and wants setting again. On a
+  gamepad, while the right
   bumper is held, the left stick pans and the right stick zooms, like the
   game's own map, and the sticks and the bumper are kept from the game
   (through its XInput call) so the character stays put and the camera

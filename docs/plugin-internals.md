@@ -346,9 +346,15 @@ restored: the dot drawer re-sets the alpha op before the frame quad and
 RenderImpl sets every state again next frame. The frame quad (FVF
 `0x104`, no diffuse) is drawn with the dot drawer's states.
 
-The view opens centred on the map image (pan = map centre − player, so
-at the fit zoom the whole map sits top-to-bottom, centred horizontally);
-`full center` returns there, `full player` centres the player. The stock
+The view centre is kept as a map position (`full.rs` `Full::center`),
+pinned: RenderImpl centres on the player every frame, and the `pan` hook
+moves the centre from there to the pinned point (the difference, map px,
+is kept as `Full::pan` for the frame bind to undo under the marker). A
+first version kept the offset from the player instead, so the view
+walked with the player (2026-11-01). It opens centred on the map image
+(so at the fit zoom the whole map sits top-to-bottom, centred
+horizontally); `full center` returns there, `full player` puts the
+player at the centre once. The stock
 view is saved on entry and written back on exit (`//ffxidb full off`,
 unload); a stock `pos`/`scale`/`zoom` command issued while the full map
 is on is overwritten each frame and not reflected in the saved copy.
@@ -410,12 +416,19 @@ object pointer, which is how it is found (`offsets::pad::ACCESSOR_SIG`,
 22 matches that must agree). Bits 9 and 13 are the two held with a
 direction for macros (`0be028f0..`), so the padsin order is not
 confirm-cancel-first; **which bit is the game's cancel is not known
-statically**: `full pad` prints each press's bit index, and `full
-cancelbutton <index>` (saved in `<Full>`, default none) closes the full
-map on it. Presses are the held mask's rising edges frame to frame
-(`Overlay::pad_tick`, from `map_gate`), seeded on entry so a button
-already down does not count. The game has acted on the press by then, so
-it is not blocked (with no menu open, cancel drops the target).
+statically**, and the logical mask is no longer what the cancel button
+is read from: `full cancelbutton <name>` (saved in `<Full>`, default
+none) takes a raw XInput button by the same names as `HoldButton`, and
+`full pad` prints the names as they are pressed (it installs the
+intercept below without capturing, `Host::pad_listen`). Presses are the
+raw buttons' rising edges frame to frame (`Overlay::pad_tick`, from
+`map_gate`); the first state the intercept reports seeds rather than
+counts, so a button already down when the map opens is not a press. A
+first version used the logical bit index (`full cancelbutton 3`); such
+a saved value fails to parse and leaves the default. The game has acted
+on the press by then, so it is not blocked (with no menu open, cancel
+drops the target). With a DirectInput pad (no intercept) there is no
+cancel button.
 
 **Gamepad (panning and zooming).** The game's own map pans with the left
 stick and zooms with the right, so the full map does too
@@ -442,7 +455,7 @@ as i16 left x, left y, right x, right y). While the full map is on the
 plugin points that slot at its own `xhook::get_state`, which calls the
 original, keeps the thumbs, and zeroes them in the game's copy (so the
 character does not walk and the camera does not turn); buttons pass
-through, so the cancel button is read from the logical mask as before.
+through, and are kept for the cancel and hold buttons.
 `offsets::pad::XINPUT_LOADER_SIG` finds the slot from the loader (the
 match whose pushed name is `XInputGetState_`); the slot is restored on
 unload and when the game has no XInput wrapper loaded (DirectInput pads)

@@ -214,10 +214,12 @@ fn full(host: &mut RealHost, ov: &Overlay) {
         ])
     ));
     host.print(&format!(
-        "fu dbg: on zoom panx pany info+3160..3174: {}",
+        "fu dbg: on zoom cx cy panx pany info+3160..3174: {}",
         line(&[
             ov.full.on as u32,
             ov.full.zoom.to_bits(),
+            ov.full.center.0.to_bits(),
+            ov.full.center.1.to_bits(),
             ov.full.pan.0.to_bits(),
             ov.full.pan.1.to_bits(),
             raw[0],
@@ -253,7 +255,7 @@ fn full(host: &mut RealHost, ov: &Overlay) {
             held.0,
             held.1,
             ov.full_cfg.close_key,
-            ov.full_cfg.cancel_button,
+            ov.full_cfg.cancel_button as u32,
         ])
     ));
     let v = host.read_view();

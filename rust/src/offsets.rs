@@ -81,8 +81,6 @@ pub mod pad {
     /// Matches needed (the image has 22 accessors; all must agree).
     pub const MIN_MATCHES: usize = 8;
     pub const HELD: u32 = 0x220;
-    /// `CancelButton` value for "none".
-    pub const NO_BUTTON: u32 = 0xff;
     /// The logical sticks in the input object: four unsigned bytes centred
     /// on 0x80 (the poll stores each axis + 0x80, `bce67eb..`). Two are one
     /// stick (the radial dead zone pairs +0x252/+0x253); which pair is the

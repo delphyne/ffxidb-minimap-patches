@@ -494,8 +494,9 @@ pub const MAX_MASK: u32 = 400;
 /// The zoom the full-screen map opens with, screen px per map px, as a
 /// percentage of the fit (0 = fit the whole map), and the key that closes
 /// it (a DirectInput key code; 0 = none, default Escape), and the gamepad
-/// button that closes it (a logical button bit index 0..63 in the game's
-/// pad state, `NO_BUTTON` = none; `full pad` shows the indexes), and the
+/// button that closes it (a raw XInput button, a `pad::XINPUT_BUTTONS`
+/// mask by name like `HoldButton`, 0 = `none`; `full pad` prints the
+/// names as they are pressed), and the
 /// opacity of the full map as a percentage (`None` = `minimap`: whatever
 /// the minimap's own `Opacity` is at the time, the default), and the raw
 /// XInput button the sticks pan and zoom the map behind (a
@@ -509,7 +510,7 @@ pub const MAX_MASK: u32 = 400;
 pub struct Full {
     pub zoom: u32,
     pub close_key: u32,
-    pub cancel_button: u32,
+    pub cancel_button: u16,
     pub opacity: Option<u32>,
     pub hold_button: u16,
     pub icon_size: u32,
@@ -521,7 +522,7 @@ impl Default for Full {
         Full {
             zoom: 0,
             close_key: crate::offsets::windower::DIK_ESCAPE,
-            cancel_button: crate::offsets::pad::NO_BUTTON,
+            cancel_button: 0,
             opacity: None,
             hold_button: crate::offsets::pad::DEFAULT_HOLD_BUTTON,
             icon_size: Icons::default().size,
@@ -563,16 +564,7 @@ impl Block for Full {
                 self.close_key = v;
             }
             F_CANCEL_BUTTON => {
-                let lower = value.to_ascii_lowercase();
-                self.cancel_button = if lower == b"none" || lower == b"off" {
-                    crate::offsets::pad::NO_BUTTON
-                } else {
-                    let v = parse_uint(value).ok_or(BadValue)?;
-                    if v > 63 {
-                        return Err(BadValue);
-                    }
-                    v
-                };
+                self.cancel_button = crate::pad::xinput_button(value).ok_or(BadValue)?;
             }
             F_OPACITY => {
                 let lower = value.to_ascii_lowercase();
@@ -612,13 +604,7 @@ impl Block for Full {
         match idx {
             F_ZOOM => self.zoom.to_string(),
             F_CLOSE_KEY => self.close_key.to_string(),
-            F_CANCEL_BUTTON => {
-                if self.cancel_button == crate::offsets::pad::NO_BUTTON {
-                    "none".to_string()
-                } else {
-                    self.cancel_button.to_string()
-                }
-            }
+            F_CANCEL_BUTTON => crate::pad::xinput_button_name(self.cancel_button),
             F_OPACITY => match self.opacity {
                 None => "minimap".to_string(),
                 Some(v) => v.to_string(),
@@ -888,11 +874,17 @@ mod tests {
         assert!(f.set(F_CLOSE_KEY, b"0x100").is_err());
         assert!(f.set(F_CLOSE_KEY, b"0xzz").is_err());
         assert_eq!(f.format(F_CANCEL_BUTTON), "none");
-        f.set(F_CANCEL_BUTTON, b"9").unwrap();
-        assert_eq!(f.format(F_CANCEL_BUTTON), "9");
-        assert!(f.set(F_CANCEL_BUTTON, b"64").is_err());
+        f.set(F_CANCEL_BUTTON, b"B").unwrap();
+        assert_eq!(f.cancel_button, 0x2000, "the same names as the hold button");
+        assert_eq!(f.format(F_CANCEL_BUTTON), "b");
+        assert!(
+            f.set(F_CANCEL_BUTTON, b"9").is_err(),
+            "the old bit-index form"
+        );
+        assert!(f.set(F_CANCEL_BUTTON, b"lt").is_err());
+        assert_eq!(f.cancel_button, 0x2000, "a bad value leaves it alone");
         f.set(F_CANCEL_BUTTON, b"None").unwrap();
-        assert_eq!(f.cancel_button, crate::offsets::pad::NO_BUTTON);
+        assert_eq!(f.cancel_button, 0);
         assert_eq!(f.opacity, None, "follows the minimap by default");
         assert_eq!(f.format(F_OPACITY), "minimap");
         assert_eq!(Full::find_key(b"opacity"), Some(F_OPACITY));

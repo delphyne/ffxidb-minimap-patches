@@ -36,11 +36,11 @@ pub const MSG_TRACK_BAD: &str = "FFXIDB: invalid value for that track setting.";
 pub const MSG_ICONS_HEADER: &str = "FFXIDB icons (map points of interest):";
 pub const MSG_ICONS_UNKNOWN: &str = "FFXIDB: icons usage: 'icons' lists, 'icons on|off' toggles, 'icons <setting> [<value>]' with enabled, size, showlocked, showexits, style, opacity, blink, zoomcurve; 'icons debug'.";
 pub const MSG_ICONS_BAD: &str = "FFXIDB: invalid value for that icons setting.";
-pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, decimal or 0x.., 0 = none>' (saved; 1 = Escape), 'full cancelbutton <gamepad button|none>' (saved), 'full opacity <percent|minimap>' (saved), 'full holdbutton <xinput button|none>' (saved; the sticks pan and zoom only while it is held, rb by default), 'full iconsize <2..32>' (saved; the points of interest's size on the full map), 'full mask <0.05..4>' (saved; the side of the square the map is seen through, as a fraction of the screen height, 1 = the whole height), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
+pub const MSG_FULL_UNKNOWN: &str = "FFXIDB: full usage: 'full' toggles, 'full on|off', 'full zoom <percent of fit>' (saved), 'full closekey <DirectInput key code, decimal or 0x.., 0 = none>' (saved; 1 = Escape), 'full cancelbutton <xinput button|none>' (saved; closes the map, the same names as holdbutton), 'full opacity <percent|minimap>' (saved), 'full holdbutton <xinput button|none>' (saved; the sticks pan and zoom only while it is held, rb by default), 'full iconsize <2..32>' (saved; the points of interest's size on the full map), 'full mask <0.05..4>' (saved; the side of the square the map is seen through, as a fraction of the screen height, 1 = the whole height), 'full pad' (print button presses), 'full zoom+|zoom-', 'full center' (the map), 'full player', 'full keys' (print key events), 'full debug'.";
 pub const MSG_KEYS_ON: &str =
     "FFXIDB: printing key events (code, down/up, flags); 'full keys' again to stop.";
 pub const MSG_KEYS_OFF: &str = "FFXIDB: key events no longer printed.";
-pub const MSG_PAD_ON: &str = "FFXIDB: printing gamepad buttons as you press them; note the number of your cancel button, then 'full cancelbutton <number>'. 'full pad' again to stop.";
+pub const MSG_PAD_ON: &str = "FFXIDB: printing gamepad buttons as you press them (XInput names); note your cancel button, then 'full cancelbutton <name>'. 'full pad' again to stop.";
 pub const MSG_PAD_OFF: &str = "FFXIDB: gamepad buttons no longer printed.";
 pub const MSG_FULL_BAD: &str = "FFXIDB: invalid value for that full setting.";
 pub const MSG_NO_MAP: &str = "FFXIDB: there is no map for this area.";
@@ -305,11 +305,8 @@ impl Overlay {
                 }
                 host.print(&format!("  zoom now: {:.2} px per map px", self.full.zoom));
             }
-            b"center" | b"centre" => {
-                let player = host.player_map_pos();
-                self.full.center_map(player);
-            }
-            b"player" | b"me" => self.full.center_player(),
+            b"center" | b"centre" => self.full.center_map(),
+            b"player" | b"me" => self.full.center_player(host.player_map_pos()),
             b"keys" => {
                 self.key_watch = !self.key_watch;
                 host.print(if self.key_watch {
@@ -320,7 +317,8 @@ impl Overlay {
             }
             b"pad" => {
                 self.pad_watch = !self.pad_watch;
-                self.pad_prev = host.pad_held().unwrap_or(0);
+                host.pad_listen();
+                self.pad_prev = host.pad_buttons();
                 host.print(if self.pad_watch {
                     MSG_PAD_ON
                 } else {
@@ -714,11 +712,11 @@ mod tests {
         assert!((o.full.zoom - z * full::CMD_STEP).abs() < 1e-4);
         assert!(o.handle_command(&mut h, &toks("fs zoom-")));
         assert!((o.full.zoom - z).abs() < 1e-4);
-        o.full.pan = (3.0, 4.0);
+        o.full.center = (3.0, 4.0);
         assert!(o.handle_command(&mut h, &toks("full player")));
-        assert_eq!(o.full.pan, (0.0, 0.0));
+        assert_eq!(o.full.center, (300.6, 180.2), "the player's map position");
         assert!(o.handle_command(&mut h, &toks("full center")));
-        assert_eq!(o.full.pan, (256.0 - 300.6, 256.0 - 180.2));
+        assert_eq!(o.full.center, (256.0, 256.0));
         assert!(o.handle_command(&mut h, &toks("full zoom 200")));
         assert_eq!(o.full_cfg.zoom, 200);
         assert_eq!(h.saves, 1);
@@ -735,10 +733,11 @@ mod tests {
         assert_eq!(h.printed.last().unwrap(), MSG_KEYS_ON);
         assert!(o.handle_command(&mut h, &toks("full pad")));
         assert!(o.pad_watch);
+        assert_eq!(h.listens, 1, "the intercept is put in place to read from");
         assert_eq!(h.printed.last().unwrap(), MSG_PAD_ON);
-        assert!(o.handle_command(&mut h, &toks("full cancelbutton 9")));
-        assert_eq!(o.full_cfg.cancel_button, 9);
-        assert_eq!(h.printed.last().unwrap(), "  CancelButton: 9");
+        assert!(o.handle_command(&mut h, &toks("full cancelbutton B")));
+        assert_eq!(o.full_cfg.cancel_button, 0x2000);
+        assert_eq!(h.printed.last().unwrap(), "  CancelButton: b");
         assert!(o.handle_command(&mut h, &toks("full bogus")));
         assert_eq!(h.printed.last().unwrap(), MSG_FULL_UNKNOWN);
         let printed = h.printed.len();
