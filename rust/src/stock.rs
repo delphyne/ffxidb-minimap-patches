@@ -206,7 +206,7 @@ mod tests {
         }
         put_rtti(
             &mut img,
-            0x100000_00,
+            0x1000_0000,
             ".?AVTiXmlElement@@",
             0x0c4af4,
             0x0bc5b0,
@@ -214,7 +214,7 @@ mod tests {
         );
         put_rtti(
             &mut img,
-            0x100000_00,
+            0x1000_0000,
             ".?AVTiXmlText@@",
             0x0c45f0,
             0x0bbe8c,

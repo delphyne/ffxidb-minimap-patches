@@ -57,7 +57,11 @@ impl Minimap {
 impl Minimap {
     /// The map pixel under a screen position (the inverse of `to_screen`).
     pub fn to_map(&self, screen: (f32, f32)) -> Option<(f32, f32)> {
-        if !(self.u_per_map_px > 0.0) || !self.u_per_screen_px.is_finite() {
+        // NaN guards: a NaN scale must fail these too, so no plain `<=`
+        if self.u_per_map_px.is_nan()
+            || self.u_per_map_px <= 0.0
+            || !self.u_per_screen_px.is_finite()
+        {
             return None;
         }
         let x = ((screen.0 - self.center.0) * self.u_per_screen_px + self.player_uv.0)

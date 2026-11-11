@@ -946,7 +946,7 @@ mod watch {
             }
             (Some(_), _) => {
                 st.frame += 1;
-                if st.frame % DIFF_EVERY == 0 {
+                if st.frame.is_multiple_of(DIFF_EVERY) {
                     st.diff(mouse);
                 }
                 if mouse == st.last_mouse {

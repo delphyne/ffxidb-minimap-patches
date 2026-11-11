@@ -285,9 +285,11 @@ impl Entry {
 /// The entries of one page, in order, skipping empty slots (zone 0).
 pub fn parse_page(bytes: &[u8]) -> Vec<Entry> {
     bytes
-        .chunks_exact(ENTRY_SIZE)
+        .as_chunks::<ENTRY_SIZE>()
+        .0
+        .iter()
         .take(ENTRIES_PER_PAGE)
-        .filter_map(Entry::decode)
+        .filter_map(|e| Entry::decode(e))
         .filter(|e| e.zone != 0)
         .collect()
 }

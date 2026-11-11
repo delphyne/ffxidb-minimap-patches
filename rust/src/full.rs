@@ -346,9 +346,11 @@ mod tests {
             frame: (248.0, 248.0),
             opacity: 0xcc,
         };
-        let mut f = Full::default();
-        f.center = (1.0, 2.0);
-        f.pan = (3.0, 4.0);
+        let mut f = Full {
+            center: (1.0, 2.0),
+            pan: (3.0, 4.0),
+            ..Full::default()
+        };
         f.enter(stock, true, Some((1000.0, 500.0)), 0.0);
         assert!(f.on);
         assert!(close(f.zoom, 500.0 / 512.0));

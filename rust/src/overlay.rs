@@ -376,7 +376,7 @@ impl Overlay {
             } else {
                 (dx * dx + dy * dy).sqrt()
             };
-            if !(dist <= mm.radius_px) {
+            if dist.is_nan() || dist > mm.radius_px {
                 continue;
             }
             // hovered: within the icon's square, before the blink so a
@@ -702,7 +702,7 @@ impl Overlay {
             return;
         }
         let mm = host.minimap();
-        if !(mm.u_per_screen_px > 0.0) {
+        if mm.u_per_screen_px.is_nan() || mm.u_per_screen_px <= 0.0 {
             return;
         }
         let z = mm.u_per_map_px / mm.u_per_screen_px;
@@ -718,7 +718,7 @@ impl Overlay {
         }
         let mm = host.minimap();
         let u = mm.u_per_map_px;
-        if !(u > 0.0) {
+        if u.is_nan() || u <= 0.0 {
             return;
         }
         let player = (mm.player_uv.0 / u, mm.player_uv.1 / u);
