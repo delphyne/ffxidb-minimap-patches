@@ -43,8 +43,8 @@ readable instead of a sea of `FUN_<addr>`. See
 
 ### Verifying the Ghidra version
 
-The addresses in `ffxidb_names.tsv` are for FFXIDB.dll **v1.2.3.14** (md5
-`9f2b05108d6ceed113fae1f1f2755498`). A different plugin version will have shifted
+The addresses in `ffxidb_names.tsv` are for FFXIDB.dll **v1.2.3.17** (md5
+`06ac62fec291e6a4c3b6939731287363`). A different plugin version will have shifted
 addresses and the name map will be wrong — check the version before relying on
 the names.
 
@@ -88,3 +88,7 @@ generated `*.tsv`/`*.c` and are pure-stdlib Python (run with `python3 -I`):
   with the target function names.
 - `annotate.py <in.c> <out.c>` — add `/*"text"*/` comments to inlined-string
   immediates (run automatically by `decompile.sh`).
+- `sigs.py <dll> <va> <nbytes>...` — cut a byte signature for the code at a
+  load address (rel32s and image addresses wildcarded) and report how often
+  it matches; what the patcher's `HOOK_SITES` and the Rust `offsets::stock`
+  table are made of ([patching.md](patching.md), "Signatures").

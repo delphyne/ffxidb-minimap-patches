@@ -1,9 +1,9 @@
 ; =====================================================================
-; cave.asm -- the shim between FFXIDB.dll 1.2.3.14 and ffxidb_rs.dll
+; cave.asm -- the shim between FFXIDB.dll and ffxidb_rs.dll
 ;
 ; Assembled by patch_ffxidb.py with NASM (-f bin) at the load address of a
 ; new section (.sqmod) appended to the DLL. The hook sites in .text (see the
-; HOOKS table in the patcher) branch to the labels below. Nothing here
+; HOOK_SITES table in the patcher) branch to the labels below. Nothing here
 ; decides anything: each stub saves what the stock code needs, calls one slot
 ; of the Rust DLL's table (rs_api.inc), then re-runs the instructions the
 ; hook displaced and resumes. Every feature, parser, format and lookup lives
@@ -34,8 +34,11 @@ org CAVE_VA
 %include "rs_api.inc"
 
 %define STOCK(off) (IMAGE_BASE + (off))
-%define IAT_GetModuleHandleW STOCK(0x0840ac) ; kernel32!GetModuleHandleW import slot (stdcall, 1 arg)
-%define IAT_GetProcAddress   STOCK(0x0840b0) ; kernel32!GetProcAddress import slot (stdcall, 2 args)
+; The patcher finds every stock address by signature (patch_ffxidb.py,
+; RETURNS and IMPORTS) and passes it in as RVA_<name>; nothing here is
+; hard-coded to a plugin build. The values in comments are 1.2.3.17's.
+%define IAT_GetModuleHandleW STOCK(RVA_IAT_GetModuleHandleW) ; kernel32!GetModuleHandleW import slot (stdcall, 1 arg) (100830ac)
+%define IAT_GetProcAddress   STOCK(RVA_IAT_GetProcAddress)   ; kernel32!GetProcAddress import slot (stdcall, 2 args) (100830b0)
 
 ; ---- FfxiDB object fields the stubs touch (docs/plugin-internals.md) ----
 %define FLD_MASK    0x0dc   ; circular mask sprite (dword 0 = texture)
@@ -45,16 +48,16 @@ org CAVE_VA
 %define FLD_FLAG    0x383   ; square-mode flag (added by the patch; was padding)
 
 ; ---- return addresses (continue original code) ----
-%define R_dotclip   STOCK(0x06f268)   ; after the distance/radius compare setup
-%define R_cmd_orig  STOCK(0x070a5a)   ; original "unknown subcommand" handler body
-%define R_cmd_done  STOCK(0x070b64)   ; dispatcher success epilogue (sets al=1, returns)
-%define R_load_next STOCK(0x03b51d)   ; settings loader: advance to the next sibling node
-%define R_load_cont STOCK(0x03b3f6)   ; settings loader: continue with the element's first child (ecx)
-%define R_mouse_cont STOCK(0x072546)  ; MouseImpl: after its first three instructions
-%define R_pan_cont   STOCK(0x070c7e)  ; RenderImpl: after the SetRenderState call that follows the centre store
-%define R_hover_cont STOCK(0x06f615)  ; dot drawer: after the displaced load of the label element
-%define R_hover_skip STOCK(0x06f719)  ; dot drawer: past the stock hover label (its closing SetRenderState)
-%define R_radius_cont STOCK(0x06f602)  ; dot drawer: after the hover radius is scaled by the pixels per unit
+%define R_dotclip     STOCK(RVA_R_dotclip) ; after the distance/radius compare setup (1006e758)
+%define R_cmd_orig    STOCK(RVA_R_cmd_orig) ; original "unknown subcommand" handler body (1006ff4a)
+%define R_cmd_done    STOCK(RVA_R_cmd_done) ; dispatcher success epilogue (sets al=1, returns) (10070054)
+%define R_load_next   STOCK(RVA_R_load_next) ; settings loader: advance to the next sibling node (1003ad9d)
+%define R_load_cont   STOCK(RVA_R_load_cont) ; settings loader: continue with the element's first child (ecx) (1003ac76)
+%define R_mouse_cont  STOCK(RVA_R_mouse_cont) ; MouseImpl: after its first three instructions (10071a36)
+%define R_pan_cont    STOCK(RVA_R_pan_cont) ; RenderImpl: after the SetRenderState call that follows the centre store (1007016e)
+%define R_hover_cont  STOCK(RVA_R_hover_cont) ; dot drawer: after the displaced load of the label element (1006eb05)
+%define R_hover_skip  STOCK(RVA_R_hover_skip) ; dot drawer: past the stock hover label (its closing SetRenderState) (1006ec09)
+%define R_radius_cont STOCK(RVA_R_radius_cont) ; dot drawer: after the hover radius is scaled by the pixels per unit (1006eaf2)
 
 %define PATH_WCHARS    260            ; g_path capacity (MAX_PATH), UTF-16 units
 %define DLLNAME_WCHARS 14             ; "ffxidb_rs.dll" + NUL, UTF-16 units (checked below)
@@ -156,7 +159,7 @@ rs_load:
     ret
 
 ; =====================================================================
-;  cave_apply -- from FfxiDB::ApplySettings (hook at 0x10072479). esi = this,
+;  cave_apply -- from FfxiDB::ApplySettings (hook at 0x10071969). esi = this,
 ;  ebp = its frame. Displaced: mov eax,[ebp-0x14]; cmp eax,0xf  (the flags of
 ;  that cmp feed the stock jump that follows, so they are set last).
 ;  When the Rust DLL is missing this is where the user is told, once.
@@ -185,7 +188,7 @@ cave_apply:
 
 ; =====================================================================
 ;  cave_command -- jumped to from the dispatcher's "nothing matched"
-;  fallthrough (hook at 0x10070a54). ebp = dispatcher frame: this at
+;  fallthrough (hook at 0x1006ff44). ebp = dispatcher frame: this at
 ;  [ebp-0x2c], &tokens vector at [ebp-0x34] (its first dword = data pointer,
 ;  0x18-byte std::strings), token count at [ebp-0x30]. Handled -> the
 ;  dispatcher's success exit; else replay the displaced instructions and run
@@ -209,7 +212,7 @@ cave_command:
     jmp     R_cmd_orig
 
 ; =====================================================================
-;  cave_loadtex -- from the tail of LoadMapForZone (hook at 0x10073ced, the
+;  cave_loadtex -- from the tail of LoadMapForZone (hook at 0x100731dd, the
 ;  unconditional `mov byte [esi+0x238],1`; runs on every map load). esi =
 ;  this. The Rust side builds the square sprites and (re)creates the overlay
 ;  element. edx/edi are live here: everything is saved.
@@ -228,7 +231,7 @@ cave_loadtex:
 
 ; =====================================================================
 ;  tramp_mask / tramp_frame -- replace the SetTexture `push [esi+field]` at
-;  the map-mask bind (0x100710b9) and ring-frame bind (0x1007133b). Entered
+;  the map-mask bind (0x100705a9) and ring-frame bind (0x1007082b). Entered
 ;  by `call`, so [esp] is the return address: the texture dword is swapped
 ;  into its place and the stub jumps back, leaving exactly what the push
 ;  would have. Only eax is dead at these sites; ecx/edx are saved around the
@@ -272,7 +275,7 @@ tramp_frame:
 
 ; =====================================================================
 ;  cave_dotclip -- jumped to from the entity-dot clip test (hook at
-;  0x1006f23c, a straight-line window). On entry xmm0 = radius (single),
+;  0x1006e72c, a straight-line window). On entry xmm0 = radius (single),
 ;  xmm1 = dy, xmm2 = dx, edi = this; esp unchanged. Stores the radius as the
 ;  stock code did, then computes the Euclidean distance (round frame) or the
 ;  Chebyshev distance (square frame) into xmm0 for the stock compare at
@@ -297,7 +300,7 @@ cave_dotclip:
     jmp      R_dotclip
 
 ; =====================================================================
-;  co_render -- tail of RenderImpl (hook at 0x10071667). esi = this.
+;  co_render -- tail of RenderImpl (hook at 0x10070b57). esi = this.
 ;  Displaced: mov eax,[esi+0xd8].
 ; =====================================================================
 co_render:
@@ -313,7 +316,7 @@ co_render:
     ret
 
 ; =====================================================================
-;  cave_unload -- from FfxiDB::OnUnload (hook at 0x1006a476). ecx = the
+;  cave_unload -- from FfxiDB::OnUnload (hook at 0x10069876). ecx = the
 ;  PLUGIN OBJECT (a virtual override), not the minimap state the other
 ;  hooks pass; the Rust side adds 0x148 (offsets::this::PLUGIN_TO_MINIMAP).
 ;  Displaced: mov word [ecx+0x380],0; the stock code then expects
@@ -352,7 +355,7 @@ cave_unload:
 
 ; =====================================================================
 ;  co_load_hook -- jumped to from the settings section loader at
-;  0x1003b3eb for every child element: edi = the TiXmlElement, esi = the
+;  0x1003ac6b for every child element: edi = the TiXmlElement, esi = the
 ;  node, ebp = the loader's frame. A consumed <Coords> block skips to the
 ;  next sibling (dropping the pending comment at [ebp-0x34], which belongs
 ;  to the flat tree); anything else replays the displaced instructions:
@@ -375,7 +378,7 @@ co_load_hook:
     jmp     R_load_cont
 
 ; =====================================================================
-;  cave_save -- from the full settings rewrite (hook at 0x100239e2), right
+;  cave_save -- from the full settings rewrite (hook at 0x10023982), right
 ;  after <global> has been created: eax = its TiXmlElement. Displaced:
 ;  mov [ebp-0x244],eax.
 ; =====================================================================
@@ -394,7 +397,7 @@ cave_save:
 
 ; =====================================================================
 ;  cave_mapgate -- replaces RenderImpl's `cmp byte [esi+0x238],0` (hook at
-;  0x10070bbc), which is followed by the stock `jz epilogue`. The Rust side
+;  0x100700ac), which is followed by the stock `jz epilogue`. The Rust side
 ;  decides whether the whole minimap draw is skipped this frame (game map
 ;  open + HideOnMap; it draws the overlay itself in that case). Skip -> ZF
 ;  set so the stock jz takes the epilogue; else the displaced compare.
@@ -420,7 +423,7 @@ cave_mapgate:
     ret
 
 ; =====================================================================
-;  cave_mouse -- entry of FfxiDB::MouseImpl (hook at 0x10072540, jmp).
+;  cave_mouse -- entry of FfxiDB::MouseImpl (hook at 0x10071a30, jmp).
 ;  thiscall: ecx = this, [esp] = return address, then kind, delta, flag,
 ;  x, y (ret 0x14). The Rust side consumes the event while the full-screen
 ;  map is on (drag = pan, wheel = zoom) and answers 1; the stub then
@@ -455,7 +458,7 @@ cave_mouse:
 
 ; =====================================================================
 ;  cave_pan -- RenderImpl, right after it stored the player's texture
-;  position at [esi+0xa8]/[esi+0xac] (hook at 0x10070c76, jmp). esi = this,
+;  position at [esi+0xa8]/[esi+0xac] (hook at 0x10070166, jmp). esi = this,
 ;  eax = the device, three SetRenderState arguments already pushed; the
 ;  xmm registers are dead (the displaced call clobbers them anyway).
 ;  Displaced: mov eax,[eax]; call [eax+0xc8].
@@ -502,8 +505,8 @@ cave_key:
     ret     0x0c
 
 ; =====================================================================
-;  cave_hover -- the dot + label drawer (0x1006f1f0) at the start of its
-;  hover branch (hook at 0x1006f60f, jmp): the pointer is within the dot's
+;  cave_hover -- the dot + label drawer (0x1006e6e0) at the start of its
+;  hover branch (hook at 0x1006eaff, jmp): the pointer is within the dot's
 ;  radius and the stock is about to show the entity's name in its own
 ;  label element. edi = this, ebx = the dot's colour, [esp+0x48] = the
 ;  entity's name (a std::string, the drawer's third argument, copied there
@@ -530,7 +533,7 @@ cave_hover:
     jmp     R_hover_cont
 
 ; =====================================================================
-;  cave_radius -- the dot drawer's hover radius (hook at 0x1006f5fd, jmp):
+;  cave_radius -- the dot drawer's hover radius (hook at 0x1006eaed, jmp):
 ;  the stock takes the pointer to be on a dot within (sprite size + 4) / 2
 ;  units of it, scaled by the pixels per unit into xmm1 here; that is the
 ;  dot's own radius plus two units, too exact a target. The radius is
@@ -593,7 +596,8 @@ co_help:
     db "    \cs(255,255,255)co|coords mapcal [<L-N>|reset]\cr - Calibrates the full-screen map for pointer coordinates (two samples).", 10
     db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size.", 10
     db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph), opacity.", 10
-    db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|opacity <percent|minimap>|closekey <code>|cancelbutton <index>|zoom+|zoom-|center|player|keys|pad]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape or the cancel button closes it (keys/pad print the codes to bind)."
+    db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|opacity <percent|minimap>|closekey <code>|cancelbutton <index>|zoom+|zoom-|center|player|keys|pad]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape or the cancel button closes it (keys/pad print the codes to bind).", 10
+    db "    \cs(255,255,255)stock\cr - Prints where the patch found the stock routines it hooks into in this plugin build."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

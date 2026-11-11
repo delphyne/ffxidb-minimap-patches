@@ -25,8 +25,10 @@ pub const TEX_FRAME: u32 = 1;
 
 #[repr(C)]
 pub struct ApiTable {
-    /// `init(ffxidb_base)`: the load address of the patched FFXIDB.dll, from
-    /// which every stock engine routine is reached (RVA + base).
+    /// `init(ffxidb_base)`: the load address of the patched FFXIDB.dll. The
+    /// stock routines the features call are located in that image by
+    /// signature here (`stock.rs`); when one is missing every other slot
+    /// does nothing (stock behaviour) and says so once.
     pub init: extern "system" fn(ffxidb_base: u32),
     /// From `FfxiDB::ApplySettings`: re-read `Square`, restyle the overlay.
     pub apply_settings: extern "system" fn(this: u32),

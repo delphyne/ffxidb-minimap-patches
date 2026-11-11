@@ -1,6 +1,6 @@
 # patch/
 
-The binary patch for FFXIDB.dll v1.2.3.14: the part that edits the stock DLL.
+The binary patch for FFXIDB.dll v1.2.3.17: the part that edits the stock DLL.
 Feature code is not here; it is in ../rust (see ../docs/architecture.md).
 
 - `cave.asm` — the shim injected into the DLL, in NASM: finds and loads

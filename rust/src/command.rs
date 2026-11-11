@@ -87,6 +87,10 @@ impl Overlay {
             self.full_command(host, &tokens[1..]);
             return true;
         }
+        if ieq(cmd, b"stock") {
+            host.diagnostic(Diag::Stock, &*self);
+            return true;
+        }
         if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
             return false;
         }
@@ -562,6 +566,9 @@ mod tests {
     fn diagnostics_dispatch() {
         let mut o = Overlay::default();
         let mut h = MockHost::typical();
+        assert!(o.handle_command(&mut h, &toks("stock")));
+        assert_eq!(h.diags, vec![Diag::Stock]);
+        h.diags.clear();
         o.handle_command(&mut h, &toks("co debug"));
         o.handle_command(&mut h, &toks("co mem"));
         o.handle_command(&mut h, &toks("co mem #1a2b"));

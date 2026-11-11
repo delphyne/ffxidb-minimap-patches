@@ -1,27 +1,29 @@
 # FFXIDB internals (reverse-engineering reference)
 
-Facts recovered from FFXIDB.dll **v1.2.3.14** and Hook.dll, for continuing work.
+Facts recovered from FFXIDB.dll **v1.2.3.17** (md5 `06ac62fec291e6a4c3b6939731287363`) and Hook.dll 4.7.9.8, for continuing work. Until 2026-11-11 this file described v1.2.3.14; see "The 1.2.3.17 port" at the end for what moved.
 Addresses are the DLL's preferred VA (`0x10000000` base). Regenerate the readable
 C with [decompiling.md](decompiling.md); this file is the map to it.
 
 There is no source — the Windower `Plugins` GitHub repo is private — and the
 plugin's PDB path (`D:\a\Plugins\Plugins\...`) confirms it. Everything below was
-read out of the binary. The numbers the patch actually uses are restated as
-constants in `rust/src/offsets.rs` (features) and at the top of
-`patch/cave.asm` (hook sites and return addresses); this file is where their
-derivation lives.
+read out of the binary. The object and vtable offsets the patch uses are
+restated as constants in `rust/src/offsets.rs` and at the top of
+`patch/cave.asm`; the code addresses it does not use at all: the patcher and
+`ffxidb_rs` find every site and routine by byte signature ("Signatures" at
+the end), and the addresses here are where those signatures were cut. This
+file is where the derivation of all of it lives.
 
 ## Plugin SDK (how Windower loads the plugin)
 
 The DLL exports `CreateInstance` and `GetInterfaceVersion` (must return
 `0x04070300` = 4.7.3.0). Hook.dll's `PluginManager::LoadPlugin` (`Hook.dll` @
-`1006eb70`) does `LoadLibraryW` → version check → `CreateInstance`, then drives
+`1006eba0`) does `LoadLibraryW` → version check → `CreateInstance`, then drives
 the object through a **stdcall COM-style vtable** (`this` passed on the stack)
 whose slots forward to **thiscall virtuals** that the plugin overrides. Both
 vtables live in the plugin.
 
-`CreateInstance` (@`10069dc0`) allocates `0x390` bytes and runs `FfxiDB::FfxiDB`
-(@`1006aff0`). **Two `this` pointers live in that allocation** (worked out
+`CreateInstance` (@`100691c0`) allocates `0x390` bytes and runs `FfxiDB::FfxiDB`
+(@`1006a3f0`). **Two `this` pointers live in that allocation** (worked out
 2026-10-29 from a crash): the **plugin object** `P` at its start (the
 thiscall vtable with the overrides below at `+0`, the Windower core at
 `+4`, the chat service at `+8`, the settings tree at `+0xb8`: what
@@ -39,15 +41,15 @@ sit in `M` code except `cave_unload`, whose Rust side adds `0x148`
 
 | virtual slot | FfxiDB override | what it does |
 |---|---|---|
-| OnLoad `+0x48` | `1006a670` | build default settings, then `LoadMapForZone` |
-| OnUnload `+0x4c` | `1006a470` | delete the map label text element |
-| OnUpdate `+0x54` | `UpdateImpl` `100716b0` | per-frame: track zone/map, reload on change |
-| OnRender `+0x58` | `RenderImpl` `10070b90` | draw the minimap |
-| OnCommand `+0x5c` | `1006a1a0` | `//ffxidb …` parser (dispatch in `100701f0`) |
-| OnIncomingPacket `+0x6c` | `1006a4a0` | zone-in (0x0A) / logout (0x0B) handling |
-| OnMouse `+0x74` | `MouseImpl` `10072540` | drag to move, Ctrl+wheel to rescale |
-| OnKey `+0x78` | *(stock: `WindowerPlugin::OnKey` `100777c0`, `return 0`)* | the patch repoints the slot (`100b553c` in the thiscall vtable at `100b54c4`) at `cave_key`: thiscall `(key, flags, blocked)`, `ret 0xc`; `al != 0` blocks the key |
-| OnSettingsLoaded `+0x84` | `ApplySettings` `10071b50` | re-read all settings |
+| OnLoad `+0x48` | `10069a70` | build default settings, then `LoadMapForZone` |
+| OnUnload `+0x4c` | `10069870` | delete the map label text element |
+| OnUpdate `+0x54` | `UpdateImpl` `10070ba0` | per-frame: track zone/map, reload on change |
+| OnRender `+0x58` | `RenderImpl` `10070080` | draw the minimap |
+| OnCommand `+0x5c` | `100695a0` | `//ffxidb …` parser (dispatch in `1006f6e0`) |
+| OnIncomingPacket `+0x6c` | `100698a0` | zone-in (0x0A) / logout (0x0B) handling |
+| OnMouse `+0x74` | `MouseImpl` `10071a30` | drag to move, Ctrl+wheel to rescale |
+| OnKey `+0x78` | *(stock: `WindowerPlugin::OnKey` `10076cb0`, `return 0`)* | the patch repoints the slot (`100b453c` in the thiscall vtable at `100b44c4`) at `cave_key`: thiscall `(key, flags, blocked)`, `ret 0xc`; `al != 0` blocks the key |
+| OnSettingsLoaded `+0x84` | `ApplySettings` `10071040` | re-read all settings |
 
 `Initialize` runs OnLoad, then `LoadSettingsFile`, then OnSettingsLoaded — so the
 map loads (and textures/label are created) **before** settings are applied.
@@ -56,15 +58,15 @@ map loads (and textures/label are created) **before** settings are applied.
 
 | addr | name | notes |
 |---|---|---|
-| `100729e0` (+`100735e1`) | `LoadMapForZone` (+ `_tail`) | resolve `plugins/FFXIDB/map/...`, read `scales.json`/`scaling.json`/`zoom.json`, build the map texture + the `__FFXIDB_MAP_LABEL__` text element |
-| `100774d0` | `FindGameSignatures` | pattern-scan `FFXiMain.dll` for MobArray/TargetArray/ChatInput/Server → `this+0x10..0x38` |
-| `10070b90` | `RenderImpl` | draws map quad (stage0 map tex, stage1 mask), ring frame, entities, ranges, target line, cursor |
-| `1006f1f0` | dot + label drawer | draws one entity dot and (re)uses the text element; circular clip |
-| `1006e140` | per-entity placement | world→map transform for a dot |
-| `1006ddb0` | range rings | circular outlines |
-| `10022620` | entity → map coords | `mapX = scale*e[+4]/5 - offX`, `mapY = -scale*e[+0xc]/5 - offY` (from the disassembly, 2026-10-29; the decompiler had the two swapped); the submap comes from the core's resolver `[core+0x10+0x10](x, z)` |
-| `100225d0` | map record lookup | per-(zone,submap) 14-byte record: scale `+5`, offsetX `+10`, offsetY `+12` |
-| `1006b1f0` | `ParseColor` | thiscall(this, `std::string*` "#AARRGGBB", int default) → ARGB |
+| `10071ed0` (+`10072ad1`) | `LoadMapForZone` (+ `_tail`) | resolve `plugins/FFXIDB/map/...`, read `scales.json`/`scaling.json`/`zoom.json`, build the map texture + the `__FFXIDB_MAP_LABEL__` text element |
+| `100769c0` | `FindGameSignatures` | pattern-scan `FFXiMain.dll` for MobArray/TargetArray/ChatInput/Server → `this+0x10..0x38` |
+| `10070080` | `RenderImpl` | draws map quad (stage0 map tex, stage1 mask), ring frame, entities, ranges, target line, cursor |
+| `1006e6e0` | dot + label drawer | draws one entity dot and (re)uses the text element; circular clip |
+| `1006d630` | per-entity placement | world→map transform for a dot |
+| `1006d2a0` | range rings | circular outlines |
+| `100225c0` | entity → map coords | `mapX = scale*e[+4]/5 - offX`, `mapY = -scale*e[+0xc]/5 - offY` (from the disassembly, 2026-10-29; the decompiler had the two swapped); the submap comes from the core's resolver `[core+0x10+0x10](x, z)` |
+| `10022570` | map record lookup | per-(zone,submap) 14-byte record: scale `+5`, offsetX `+10`, offsetY `+12` |
+| `1006a5f0` | `ParseColor` | thiscall(this, `std::string*` "#AARRGGBB", int default) → ARGB |
 
 ## Object fields (offsets from `this`)
 
@@ -73,16 +75,16 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x00`/`+0x04` | minimap X / Y (screen): top-left of the frame quad |
 | `+0x08` | pixels-per-unit |
 | `+0x14` | texture u per map pixel: `1/512` (`0x3b000000`), set on map load |
-| `+0x18` | texture u per screen pixel: `(1/512 / zoom) * 0.5`; screen px per map px = `+0x14 / +0x18`. The dot placement (`1006e140`) puts map pixel `m` at `(+0x14 * m - +0xa8) / +0x18 + +0x1c` (same for y with `+0xac`, `+0x20`); the patch's tracking marker uses the same formula |
+| `+0x18` | texture u per screen pixel: `(1/512 / zoom) * 0.5`; screen px per map px = `+0x14 / +0x18`. The dot placement (`1006d630`) puts map pixel `m` at `(+0x14 * m - +0xa8) / +0x18 + +0x1c` (same for y with `+0xac`, `+0x20`); the patch's tracking marker uses the same formula |
 | `+0x24`/`+0x28` | map quad width / height (units): RenderImpl draws the map quad `+0x24 * ppu` by `+0x28 * ppu`, centred in the frame quad, and uses `+0x24` for the UV window on both axes; clip radius = `+0x24 * +0x08 * 0.5` |
-| `+0xa0`/`+0xa4` | frame width / height (units). `RenderImpl` stores `+0x08 * +0xa0` and `+0x08 * +0xa4` at `10070d04`/`10070d2c` and draws the ring/square frame quad from `(+0x00 - 0.5, +0x04 - 0.5)` to `(+0x00 + w - 0.5, +0x04 + h - 0.5)` at `10071246`, i.e. pixel rows `+0x04 .. +0x04 + h - 1`; `+0x1c`/`+0x20` = `+0x00 + w/2`, `+0x04 + h/2` |
+| `+0xa0`/`+0xa4` | frame width / height (units). `RenderImpl` stores `+0x08 * +0xa0` and `+0x08 * +0xa4` at `100701f4`/`1007021c` and draws the ring/square frame quad from `(+0x00 - 0.5, +0x04 - 0.5)` to `(+0x00 + w - 0.5, +0x04 + h - 0.5)` at `10070736`, i.e. pixel rows `+0x04 .. +0x04 + h - 1`; `+0x1c`/`+0x20` = `+0x00 + w/2`, `+0x04 + h/2` |
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
-| `+0x30` | **opacity byte** (alpha 0..255): `FfxiDB::SetOpacity` (`1006bd00`) clamps the percentage to 0..100 and stores `floor(percent * 2.55)` (`roundsd` imm 9 then `_ftol2`; 100 gives 254 since 2.55 is inexact); `ApplySettings` stores the same from the `Opacity` key. RenderImpl reads it once per frame (`10070d8d`) and uses `alpha << 24 \| 0xffffff` as the map and frame quads' diffuse. The full-screen map saves and overrides it like the view floats (`full.rs` `View::opacity`) |
+| `+0x30` | **opacity byte** (alpha 0..255): `FfxiDB::SetOpacity` (`1006a5f0`) clamps the percentage to 0..100 and stores `floor(percent * 2.55)` (`roundsd` imm 9 then `_ftol2`; 100 gives 254 since 2.55 is inexact); `ApplySettings` stores the same from the `Opacity` key. RenderImpl reads it once per frame (`1007027d`) and uses `alpha << 24 \| 0xffffff` as the map and frame quads' diffuse. The full-screen map saves and overrides it like the view floats (`full.rs` `View::opacity`) |
 | `+0x94` | map-name text element |
 | `+0xa8`/`+0xac` | **player map coordinates in texture units** (map px × `+0x14`; RenderImpl stores them each frame and centres the map on them) |
-| `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006f1f0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |
+| `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006e6e0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |
 | `+0xc4` | **UI scale**: back-buffer pixels per UI unit (Windower's `uiscale`; 2.5 on the dev profile), set in `LoadMapForZone` as `[core+0x3164] / [core+0x316c]`; the map's pixels-per-unit at `+0x08` is `Scale * this`. Hook.dll text elements take their location and report their sizes in UI units and multiply by this factor when building vertices, so the cave divides every frame/pointer-derived pixel coordinate by it in `co_position`, and treats the `X`/`Y` offsets as UI units (like `FontSize`) by multiplying them up first (a location of 3481 px fed in raw landed at 8703, off screen). The stock hover label does not, so it drifts at any uiscale other than 1 |
 | `+0xd8` | the Direct3D device wrapper (see "Device wrapper" below) |
 | `+0xdc` | circular mask sprite (11-dword struct) |
@@ -90,17 +92,17 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x160`/`+0x18c`/`+0x1b8`/`+0x1e4` | dot sprites (res 104/105/106/103) |
 | `+0x210` | **pointer to** the texture-factory holder: `holder = [this+0x210]`, `factory = [holder]`, `device = [holder+8]`; factory vtbl `+0x38` = create decoder, decoder vtbl `+0x40` = init from memory, `+0x08` = release |
 | `+0x230` | core/render context (also reaches the text manager) |
-| `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x10073ced`; the patch's load hook): the map subsystem is set up, **whether or not the area has a map** |
-| `+0x239`/`+0x23a` | zone-ready / map-ready bytes. `UpdateImpl` (`100716b0`) clears `+0x239` while zoning (core `+0x2400` set, no player entity, or no submap) and sets it once the submap at `+0x22c` is resolved; the `+0x239` store at `0x10073d20` is guarded by player-entity checks and does **not** run on the first load. `+0x23a` is cleared by `UpdateImpl` before each reload and set only by `CreateMapTexture` (`1006f780`) once the texture exists, so it stays clear in an area the client has no map for. `RenderImpl` draws only when all three bytes are set (the `+0x238` compare at `10070bbc` the patch's gate replaces, then `+0x239` and `+0x23a`); the patch's `map_loaded` (`engine.rs`) reads the three together, after a first version read `+0x238` alone and opened the full map in a map-less area (2026-11-01) |
+| `+0x238` | "map loaded" byte, stored unconditionally at the end of `LoadMapForZone_tail` (`0x100731dd`; the patch's load hook): the map subsystem is set up, **whether or not the area has a map** |
+| `+0x239`/`+0x23a` | zone-ready / map-ready bytes. `UpdateImpl` (`10070ba0`) clears `+0x239` while zoning (core `+0x2400` set, no player entity, or no submap) and sets it once the submap at `+0x22c` is resolved; the `+0x239` store at `0x10073210` is guarded by player-entity checks and does **not** run on the first load. `+0x23a` is cleared by `UpdateImpl` before each reload and set only by `CreateMapTexture` (`1006ec70`) once the texture exists, so it stays clear in an area the client has no map for. `RenderImpl` draws only when all three bytes are set (the `+0x238` compare at `100700ac` the patch's gate replaces, then `+0x239` and `+0x23a`); the patch's `map_loaded` (`engine.rs`) reads the three together, after a first version read `+0x238` alone and opened the full map in a map-less area (2026-11-01) |
 | `+0x230` | the plugin object `P` (the "core" of the getters below): `P+4` the Windower core, `P+8` the chat service, `P+0xb8` the settings tree. The same pointer is what OnUnload reads as `[P+0x378]` (= `M+0x230`) |
 | `+0x383` | **square-mode flag** (added by the patch; was unused padding) |
 
 Each sprite is a 44-byte (`0x2c`) struct; its dword[0] is the texture bound via
 `SetTexture`.
 
-Sprite construction (the path resources 101..106 take): `FUN_100675a0`
+Sprite construction (the path resources 101..106 take): `FUN_100669a0`
 `sprite_create(out, device, factory, decoder)` is **stdcall** (`ret 0x10`;
-the stock callers do no cleanup after it), `FUN_100677e0`
+the stock callers do no cleanup after it), `FUN_10066be0`
 `sprite_store(ecx=dest, &tmp)` is thiscall (`ret 4`). Decoder: factory vtbl
 `+0x38` create(factory, &decoder), decoder vtbl `+0x40` init(decoder, ptr,
 len), `+0x08` release(decoder), all stdcall.
@@ -109,7 +111,7 @@ len), `+0x08` release(decoder), all stdcall.
 
 Stdcall methods with the device as the first stack argument: the stock code
 does `push args…; push eax (device); mov eax,[eax]; call [eax+slot]` and
-cleans nothing up afterwards (range-ring drawer `1006decc..1006df55`). The
+cleans nothing up afterwards (range-ring drawer `1006d3bc..1006d445`). The
 slots the stock minimap uses, with the Direct3D 8/9 meaning their arguments
 match:
 
@@ -122,7 +124,7 @@ match:
 | `0x130` | SetVertexShader/FVF(dev, fvf) | `0x44` XYZRHW\|DIFFUSE (20-byte vertices; rings, target line), `0x104` XYZRHW\|TEX1 (frame), `0x144` XYZRHW\|DIFFUSE\|TEX1 (dots), `0x344` +TEX2 (map quad) |
 
 Vertices are `x y z rhw` floats then the diffuse ARGB dword; the stock
-quads subtract 0.5 from x and y. The range-ring drawer (`1006ddb0`) is the
+quads subtract 0.5 from x and y. The range-ring drawer (`1006d2a0`) is the
 reference for solid-colour drawing: the four stage states above, texture 0,
 FVF `0x44`, one DrawPrimitiveUP; the patch's tracking marker
 (`engine.rs` `draw_triangles`) repeats that sequence.
@@ -146,7 +148,7 @@ as the first argument via `[vtable + idx]`:
 | `0x28` | SetLocation(element, `float x`, `float y`) — **by value** | stock, `set_location` |
 | `0x2c` | GetLocation(element, `float* x`, `float* y`) | `get_location` |
 | `0x30` | GetExtents(element, `float* w`, `float* h`) | `get_extents` |
-| `0x34` | GetSize(element, `float* w`, `float* h`) — what the stock dot/label drawer (`1006f1f0`) uses to centre a label; zeroes two locals, calls this, then calls `0x28` with `(mouseX - w/2 + 0.5, mouseY - h - c)`. An earlier reading of this slot as "SetPosition(&x,&y)" left the overlay stuck at (0,0). | stock |
+| `0x34` | GetSize(element, `float* w`, `float* h`) — what the stock dot/label drawer (`1006e6e0`) uses to centre a label; zeroes two locals, calls this, then calls `0x28` with `(mouseX - w/2 + 0.5, mouseY - h - c)`. An earlier reading of this slot as "SetPosition(&x,&y)" left the overlay stuck at (0,0). | stock |
 | `0x38` | SetBgColor(element, a, r, g, b) | `set_bg_color` |
 | `0x3c` | SetBgVisible(element, int) | `set_bg_visibility` |
 | `0x44` | SetBold(element, int) | `set_bold` |
@@ -154,7 +156,7 @@ as the first argument via `[vtable + idx]`:
 | `0x4c` | SetRightJustified(element, int) | `set_right_justified` |
 | `0x50` | SetBgBorderSize(element, float) | `set_bg_border_size` |
 
-Slots `0x0c`, `0x24`, `0x40` (Hook.dll `10078520`, `10078360`, `10077ee0`) are
+Slots `0x0c`, `0x24`, `0x40` (Hook.dll `10078550`, `10078390`, `10077f10`) are
 not bound by LuaCore and are unused here.
 
 The "LuaCore" column comes from `plugins/LuaCore.dll`'s `windower.text.*`
@@ -216,7 +218,7 @@ unique match. The struct (LuaCore's field names; `widescan::Tracking`):
 | offset | field |
 |---|---|
 | `+0x00` | status, u32: 1 while a tracked position is live |
-| `+0x04` / `+0x08` / `+0x0c` | x, z (height), y floats — entity order, so a bare `{0, x, z, y}` record can be handed to the stock `FUN_10022620` transform (which reads only `+4`, `+8`, `+0xc` of an entity) |
+| `+0x04` / `+0x08` / `+0x0c` | x, z (height), y floats — entity order, so a bare `{0, x, z, y}` record can be handed to the stock `FUN_100225c0` transform (which reads only `+4`, `+8`, `+0xc` of an entity) |
 | `+0x10` | tracked entity index, u16; 0 = not tracking |
 | `+0x12` | level, u8; 0 until the first 0x0F5 arrives |
 | `+0x14` | tracking-mode flag (the client's own, set when a track request is pending) |
@@ -320,7 +322,7 @@ the screen's height, or the `<Full>` `Mask` fraction of it
 RenderImpl's start), binds a 1×1 white mask and a 1×1 transparent frame
 through the existing texture hooks, and sets the square flag so the dot
 clip is a square (the whole quad). Fields and formulas (RenderImpl,
-`10070c3d..`, and ApplySettings `10071b50`):
+`1007012d..`, and ApplySettings `10071040`):
 
 | what | where | the full map writes |
 |---|---|---|
@@ -328,13 +330,13 @@ clip is a square (the whole quad). Fields and formulas (RenderImpl,
 | pixels per unit | `+0x08` | **unchanged** (the stock renderer sizes every dot, label and the marker by it; a first version raised it and blew them up 7×); instead the map quad size `+0x24`/`+0x28` and the frame size `+0xa0`/`+0xa4` are set to `side / ppu` units (a version that set only `+0x24` drew a 3840 × 280 px strip, 2026-10-29; until 2026-11-01 `side` was `max(W, H)`, the whole screen, with the black border filling the strips the image did not) |
 | texture u per screen px | `+0x18` (stock: `(1/512 / zoom) * 0.5`) | `1 / (512 * z)`, `z` = screen px per map px; fit = `min(W, H) / 512` |
 | centre | `+0x1c`/`+0x20` | `W/2`, `H/2` |
-| view centre (texture units) | `+0xa8`/`+0xac`, stored by RenderImpl at `10070c65`/`10070c6e` as `mapPos * +0x14` | the `pan` hook (`cave_pan`, jmp at `0x10070c76`, displaced `mov eax,[eax]; call [eax+0xc8]`) adds `pan * +0x14` right after the store; the map quad's UV window and every dot use the shifted value |
+| view centre (texture units) | `+0xa8`/`+0xac`, stored by RenderImpl at `10070155`/`1007015e` as `mapPos * +0x14` | the `pan` hook (`cave_pan`, jmp at `0x10070166`, displaced `mov eax,[eax]; call [eax+0xc8]`) adds `pan * +0x14` right after the store; the map quad's UV window and every dot use the shifted value |
 | screen size | the graphics-info object `info = [[svc]+0](svc)` with `svc = [core+4]` (the text service; LoadMapForZone gets it this way and divides `[info+0x3164]`, the back-buffer width, by `[info+0x316c]`, the UI width, for the UI scale); the height is taken from `[info+0x3168]` (**assumed**; `full debug` prints `info+0x3160..+0x3174`). A first build read these off the core context and got nothing, so the map never resized (2026-10-29) | |
 | player marker | drawn last, at the frame's centre computed from `+0x00`/`+0x04` + `ppu * frame/2`, rotated by the player entity's heading (`+0x18`), scaled by `ppu` | the frame-texture bind (`tramp_frame`, after the frame quad's vertices and before the marker) moves `+0x00`/`+0x04` by `-pan * z` so the marker lands on the player; the render tail writes the view back |
 
 RenderImpl samples the map texture with `D3DTADDRESS_BORDER` on both
 axes and an opaque black border colour (`SetTextureStageState(0, 13/14,
-4)` and `(0, 15, 0xff000000)` at `10070fcd..10070ff3`), and takes the
+4)` and `(0, 15, 0xff000000)` at `100704bd..100704e3`), and takes the
 quad's alpha from the diffuse alone (stage 0 `ALPHAOP = SELECTARG1`,
 `ALPHAARG1 = DIFFUSE`; stage 1 modulates it by the mask), so the quad
 outside the 512 px image is solid black. While the full map is on, the
@@ -372,7 +374,7 @@ view is saved on entry and written back on exit (`//ffxidb full off`,
 unload); a stock `pos`/`scale`/`zoom` command issued while the full map
 is on is overwritten each frame and not reflected in the saved copy.
 
-**Mouse.** `FfxiDB::MouseImpl` (`10072540`) is thiscall `(this, kind,
+**Mouse.** `FfxiDB::MouseImpl` (`10071a30`) is thiscall `(this, kind,
 delta, flag, x, y)`, `ret 0x14`, where kind 0 = move, 1 = left down, 2 =
 left up, 10 = wheel; it stores `x`/`y` at `+0xbc`/`+0xc0` first, then
 drags the window (`SetPosition`, which with its save flag writes the X/Y
@@ -400,7 +402,7 @@ as unavailable). The test runs before the blink skip, so a locked
 point's name holds while its icon blinks. Entries carry no destination,
 so a zone line is named `ZoneChange`, not where it leads.
 
-**Naming the entity dots.** The stock dot + label drawer (`1006f1f0`,
+**Naming the entity dots.** The stock dot + label drawer (`1006e6e0`,
 thiscall `(colour, kind, &name, x, y)`, the name a `std::string` the
 caller builds from the entity's `+0x7c`) hit-tests the pointer (`+0xbc`/
 `+0xc0`) against each dot it draws: within `(+0x48 + 4) / 2 * ppu` it
@@ -408,28 +410,28 @@ shows the shared label element (`+0x94`, which RenderImpl hides as its
 first act every frame) with the name, in the dot's colour, at `(mouseX -
 w/2, mouseY - h - 5)` in raw screen px, which the element takes as UI
 units, so the label drifts at any uiscale but 1. The `hover` hook
-(`cave_hover`, jmp at `0x1006f60f`, the first instruction of that branch,
+(`cave_hover`, jmp at `0x1006eaff`, the first instruction of that branch,
 displaced `mov eax,[edi+0x94]`; `edi` = this, `ebx` = the colour, the
 name's `std::string` at `[esp+0x48]`, where the prologue copied the third
 argument) hands the name to the Rust side (`Overlay::hover_entity`,
 2026-11-01): with the full map on it is kept for the frame
 (`Overlay::entity_hover`, cleared in `map_gate` before the dots) and the
 pointer label leads with it, and the cave jumps past the stock label
-(`R_hover_skip` = `0x1006f719`, its closing `SetRenderState`), which stays
+(`R_hover_skip` = `0x1006ec09`, its closing `SetRenderState`), which stays
 hidden; with it off the branch runs as stock, so the minimap's own hover
 label is unchanged. Several dots under the pointer: the last drawn wins,
 as in the stock. The stock radius (the dot's own plus two units) is too
-exact a target, so the `radius` hook (`cave_radius`, jmp at `0x1006f5fd`,
+exact a target, so the `radius` hook (`cave_radius`, jmp at `0x1006eaed`,
 displaced `mulss xmm1,[edi+8]`, the scaling of that radius by the pixels
 per unit) multiplies it by `hover_grow` (2.0, cave data) before the
 compare, on the minimap and the full map alike (2026-11-01). The icons'
 own slack is `ICON_HOVER_SLACK_PX`.
 
 **Keyboard (closing it).** Windower's window-procedure hook (Hook.dll
-`10061860`) maps each `WM_KEYDOWN`/`WM_KEYUP` virtual key to a DirectInput
-key code (`10083a20`), builds a flags byte (bits 0..4 the modifier keys,
+`10061870`) maps each `WM_KEYDOWN`/`WM_KEYUP` virtual key to a DirectInput
+key code (a table at `10083a20` in the 4.7.3-era Hook.dll; not re-derived for 4.7.9.8), builds a flags byte (bits 0..4 the modifier keys,
 bit 5 the chat input being active, bit 6 pressed / 0 released) and calls
-every plugin's `IPlugin::Key` COM slot (`+0x38`, the thunk `100785f0`),
+every plugin's `IPlugin::Key` COM slot (`+0x38`, the thunk `10077ae0`),
 which forwards to the thiscall virtual `OnKey` at `+0x78` as `(key, flags,
 blocked)` and ORs the returned `al` into the blocked byte. `flags` and
 `blocked` are `unsigned char`s: the hook writes each as a byte into a stack
@@ -528,19 +530,19 @@ flag, so the colour is only pushed when the alpha byte changes). Time comes
 from `GetTickCount`. `ApplySettings` pushes the unscaled colours again, so
 the overlay forgets its applied alpha there and re-applies it next frame.
 
-## Hook.dll text elements (Hook.dll md5 `ff0f1df15c3271f7fa8307c573b60773`)
+## Hook.dll text elements (Hook.dll 4.7.9.8, md5 `80fd0105c1eaea3221dfd9b8bee947dd`)
 
 The element object behind the vtable above lives in Hook.dll (vtable at RVA
-`0x1861c4`; the interface pointer *is* the object, vtable at `+0`). Relevant
+`0x1871d4`; the interface pointer *is* the object, vtable at `+0`). Relevant
 fields and routines, from the decompiled `Hook.dll`:
 
 | what | where | notes |
 |---|---|---|
 | alive | `+0x1c` byte | 0 after Delete; the manager's update pass compacts dead entries out |
-| visible (requested) | `+0x30` byte | set by SetVisible (`10077cb0`), which also marks both dirty flags |
+| visible (requested) | `+0x30` byte | set by SetVisible (`10077ce0`), which also marks both dirty flags |
 | bg visible (requested) | `+0x35` byte | |
-| text | `+0x38` std::string | SetText (`10077d10`) compares and only dirties on change |
-| location | `+0x50`/`+0x54` floats | SetLocation (`10077fd0`) compares, dirties `+0xe0` only |
+| text | `+0x38` std::string | SetText (`10077d40`) compares and only dirties on change |
+| location | `+0x50`/`+0x54` floats | SetLocation (`10078000`) compares, dirties `+0xe0` only |
 | fixed size | `+0x58`/`+0x5c` | `< 0` = auto (text size) |
 | borders | `+0x84` L, `+0x88` T, `+0x8c` R, `+0x90` B floats | SetBgBorderSize sets them |
 | right-justified | `+0x94`/`+0x98` | 0 = location is the top-left |
@@ -551,26 +553,29 @@ fields and routines, from the decompiled `Hook.dll`:
 | text size | `+0xe4`/`+0xe8` floats | rasterized text width/height (0 while invisible) |
 | text quad / bg quad | `+0x10c` / `+0x17c` | 4 × 0x1c-byte XYZRHW+diffuse+uv vertices |
 | device | `+0x20` | the same device wrapper layout FFXIDB uses at `this+0xd8` |
-| update | `FUN_100789b0` thiscall(ecx=el) | returns at once unless `+0xe0`; rasterizes when `+0xe1`; rebuilds both quads; sets `+0xe2/+0xe3` |
-| draw | `FUN_100796e0` thiscall(ecx=el) | requires `+0xe2 && +0x1c`; sets its own FVF/render/texture-stage states; bg quad then text quad via device `0x120` DrawPrimitiveUP |
+| update | `FUN_100789e0` thiscall(ecx=el) | returns at once unless `+0xe0`; rasterizes when `+0xe1`; rebuilds both quads; sets `+0xe2/+0xe3` |
+| draw | `FUN_10079710` thiscall(ecx=el) | requires `+0xe2 && +0x1c`; sets its own FVF/render/texture-stage states; bg quad then text quad via device `0x120` DrawPrimitiveUP |
 
 Geometry (no right-justify): bg box from `(X, Y)` to `(X + textW + L + R,
 Y + textH + T + B)`, text quad at `(X + L, Y + T)`; both with the `-0.5`
-pixel-centre offset. GetExtents (`100783f0`) returns the bg box size,
-GetSize (`10078490`) the text size plus `T + B` on both axes.
+pixel-centre offset. GetExtents (`10078420`) returns the bg box size,
+GetSize (`100784c0`) the text size plus `T + B` on both axes.
 
-Per-frame order (device wrapper `1005e5b0` → `1005ee20`, then `1005e630` →
-`1005f070`): plugins' `OnUpdate` → text manager update pass (`10076fb0`:
+Per-frame order (device wrapper `1005e5c0` → `1005ee30`, then `1005e640` →
+`1005f080`): plugins' `OnUpdate` → text manager update pass (`10076fe0`:
 compact the list, then update every element) → … → text draw pass (every
 element's draw, under the manager mutex) → **plugins' `OnRender`** → console /
 FPS elements. This is why a plugin quad covers text objects, and why the
 coordinate overlay drives the update and draw routines itself from the tail of
 `RenderImpl` and clears `+0xe2` afterwards (see `co_render`). Hook.dll is
-relocated at load; the cave recovers its base as `vtable - 0x1861c4` and
-checks that `vtable+0x28` then equals base + `0x77fd0` before using the
-routines (`co_hook_resolve`).
+relocated at load and updated by Windower, so `hookdll.rs` takes its base
+from `GetModuleHandleW("Hook.dll")`, requires the element's vtable to lie in
+that image with its `SetLocation` slot (`+0x28`) pointing at that routine's
+known head, and finds the update and draw routines by signature
+(`offsets::text::*_SIG`, cut from 4.7.9.8: `078000`, `0789e0`, `079710`;
+4.7.3-era Hook.dll had them 0x30 earlier).
 
-The engine default font object `"Consolas"` is the static at `0x100c5b60`.
+The engine default font object `"Consolas"` was the static at `0x100c5b60` in v1.2.3.14 (`0x100c4b60` by the `.data` shift in 1.2.3.17; not re-derived).
 
 ## Settings (`plugins/settings/FFXIDB.xml`)
 
@@ -578,11 +583,11 @@ Stock keys (per-character sections override `global`): `X`, `Y`, `Opacity`,
 `ShowPC`/`ColorPC`, `ShowNPC`/`ColorNPC`, `ShowMob`/`ColorMob`,
 `ShowMarker`/`ColorMarker`, `ShowTargetLine`, `Ranges`, `Scale`, `ZoomDefault`.
 
-Getters (all thiscall on the node returned by `FUN_10014600(tree, &key)`, where
+Getters (all thiscall on the node returned by `FUN_100145c0(tree, &key)`, where
 `tree = *(this+0x230) + 0xb8` is the settings tree inside the core context, **not**
 the plugin object; stock code does `mov ecx,[esi+0x230]; add ecx,0xb8` before
 every call, and passing `this` crashes on `**(this+0x40)`):
-`FUN_100262d0` → bool, `FUN_10025f90` → int, color via extracting the node string
+`FUN_10026080` → bool, `FUN_10025db0` → int, color via extracting the node string
 then `ParseColor`. The value string of a node is the `std::string` at
 `node+0x20`, or at `node+0x50` when the byte at `node+4` is set (per-character
 override present). Missing keys yield an empty node: int → 0, bool → false.
@@ -618,40 +623,40 @@ The tree is a flat case-insensitive map (red-black tree at `tree+0x40`, key
 with the four `std::string`s at `+0x08/+0x20/+0x38/+0x50` — no children.
 
 - **Load**: `WindowerPlugin::LoadSettingsFile` calls the section loader
-  `FUN_1003b380(thiscall tree, TiXmlElement* section)` once for `global` and
+  `FUN_1003ac00(thiscall tree, TiXmlElement* section)` once for `global` and
   once for the character section. For each child node it keeps comments
   (type 2) and, for elements (type 1), **only those whose first child is a
   text node** (`vtbl+0x30` ToText) — `<Coords><Enabled>…` has an element as
-  first child and is silently skipped. `co_load_hook` (jmp at `0x1003b3eb`,
+  first child and is silently skipped. `co_load_hook` (jmp at `0x1003ac6b`,
   with `edi` = element, `esi` = node) consumes any element named `Coords`
   there: each child element with a text child is applied through the same
   setters the command uses, a bare text child (`<Coords>true</Coords>`, the
   old flat key) is read as `Enabled`, then it jumps to the next-sibling path
-  (`0x1003b51d`). Everything else re-runs the displaced instructions.
-- **Save**: there are two writers. `FUN_10023dd0(key)` (called by the stock
-  setters after every `//ffxidb` command) and `FUN_100238d0` (the full
+  (`0x1003ad9d`). Everything else re-runs the displaced instructions.
+- **Save**: there are two writers. `FUN_10023d70(key)` (called by the stock
+  setters after every `//ffxidb` command) and `FUN_10023870` (the full
   rewrite behind `//ffxidb save`): load the file into a `TiXmlDocument`,
   delete every child of `<settings>`, recreate `<global>` and the character
   sections from the tree, save. Foreign elements do not survive, so
-  `cave_save` (call at `0x100239e2`, right after `<global>` is created and
+  `cave_save` (call at `0x10023982`, right after `<global>` is created and
   its `TiXmlElement*` lands in `eax`/`[ebp-0x244]`) appends the `<Coords>`
   block from the cave's globals, and the coords command persists by calling
-  `FUN_100238d0(thiscall tree)` — the same call `//ffxidb save` makes.
-- **TinyXML from the cave** (copied from how `FUN_100238d0` writes
+  `FUN_10023870(thiscall tree)` — the same call `//ffxidb save` makes.
+- **TinyXML from the cave** (copied from how `FUN_10023870` writes
   `global`): build a stack temp, `InsertEndChild` clones it, destroy the
-  temp. `FUN_10075e70(thiscall temp, const char*)` TiXmlElement temp (0x8c
-  bytes); `FUN_10013990(thiscall temp, const char*)` is the **TiXmlComment**
-  ctor (vftable `0x100b018c`, type 2) — there is no TiXmlText ctor in the
-  image, the stock save fills a TiXmlText temp inline (vftable `0x100b001c`,
+  temp. `FUN_10075360(thiscall temp, const char*)` TiXmlElement temp (0x8c
+  bytes); `FUN_10013950(thiscall temp, const char*)` is the **TiXmlComment**
+  ctor (vftable `0x100af18c`, type 2) — there is no TiXmlText ctor in the
+  image, the stock save fills a TiXmlText temp inline (vftable `0x100af01c`,
   type 4, 0x44 bytes with a cdata flag at `+0x40`). The cave builds the
   comment temp and re-types it (vftable, `+0x14 = 4`, `+0x40 = 0`) before
   inserting, because `InsertEndChild` clones through the virtual `Clone()`;
   the first version skipped this and wrote every value as `<!--…-->`, which
-  the loader then read as empty. `FUN_10076110(thiscall parent, const
+  the loader then read as empty. `FUN_10075600(thiscall parent, const
   TiXmlNode*)` InsertEndChild → new node, `vtbl+0x14` ToElement. Destroy an
-  element temp with the vftable reset to `0x100b7294` then `FUN_10075910`
-  (element part), `FUN_1003aa70` on `temp+0x40` (attribute set),
-  `FUN_100761e0` (node part); a text temp with `FUN_100761e0`. TiXmlNode
+  element temp with the vftable reset to `0x100b62c4` then `FUN_10074e00`
+  (element part), `FUN_1003a2f0` on `temp+0x40` (attribute set),
+  `FUN_100756d0` (node part); a text temp with `FUN_100756d0`. TiXmlNode
   layout: `+0x14` type (1 element, 2 comment, 4 text), `+0x18` first child,
   `+0x20` value `std::string`, `+0x3c` next sibling.
 
@@ -671,19 +676,19 @@ the next save.
 
 Plugin → chat: `core = [this+0x230]`, `service = [core+8]`, then
 `push text; push service; call [vtbl+0xc]` (stdcall, callee cleans). That is
-what the stock code does for `FFXIDB: Invalid Color {}` (`0x1006b350`) and
-`FFXIDB map error` (`0x1006e76f`). `co_print` wraps it.
+what the stock code does for `FFXIDB: Invalid Color {}` (`0x1006a750`) and
+`FFXIDB map error` (`0x1006dc5f`). `co_print` wraps it.
 
-The `//ffxidb` help text is a 0x43f-byte string at `.rdata 0x100ad5f8`,
+The `//ffxidb` help text is a 0x43f-byte string at `.rdata 0x100ac5f8`,
 copied into a `std::string` with a fixed `mov ecx,0x10f; rep movsd; movsw;
-movsb` at two sites: `OnLoad` (`0x1006a3d8`, registered with the core through
-`FUN_10024180`) and the help getter `FUN_10070180`. The patcher repoints the
+movsb` at two sites: `OnLoad` (`0x100697d8`, registered with the core through
+`FUN_10024120`) and the help getter `FUN_1006f670`. The patcher repoints the
 `mov esi, imm32` at both sites to the cave's `co_help` (the imm32 already
 carries a base relocation, which now relocates the cave address) and rewrites
 the four length constants per site; the cave pads the text so its length stays
 3 mod 4 for the `movsw`/`movsb` tail.
 
-The command dispatcher `FUN_100701f0(thiscall this, vector<std::string>*
+The command dispatcher `FUN_1006f6e0(thiscall this, vector<std::string>*
 tokens)` keeps `this` at `[ebp-0x2c]`, `&tokens` at `[ebp-0x34]` and the
 token count at `[ebp-0x30]`; tokens are 0x18-byte MSVC SSO strings, token 0
 is the sub-command (the `ffxidb` word is already stripped). `ebx` is not saved
@@ -693,3 +698,61 @@ by its prologue, so cave code reached from it must preserve `ebx`.
 
 nlohmann::json 3.12.0, TinyXML (`TiXml*`), `{fmt}`-style formatting, MSVC CRT/STL.
 ~2,900 functions total; the plugin's own code is the ~60 named ones plus helpers.
+
+## Signatures (how the patch finds all of the above at run time)
+
+Since 2026-11-11 nothing the build uses is an address: the patcher locates
+its sites and `ffxidb_rs.dll` its routines by byte signature, exactly once
+each ([patching.md](patching.md), "Signatures"). The signatures were cut
+from 1.2.3.17 with `tools/analysis/sigs.py` (rel32s and image addresses
+wildcarded) and fit 1.2.3.14 as well, whose hooked code is byte-identical:
+
+| what | where the table is | found by |
+|---|---|---|
+| 15 hook sites | `patch_ffxidb.py` `HOOK_SITES` | signature starting with the displaced instructions, 40 bytes (the dot clip: its 44-byte window) |
+| the OnKey vtable slot | `VTABLE_HOOK` | `.?AVFfxiDB@@` RTTI → vftable, slot `+0x78` holding `xor al,al; ret 0xc` |
+| 10 cave return addresses | `RETURNS` | after a hook's replaced bytes, a displaced branch's target, or (the dispatcher epilogue) a signature of its own |
+| 2 import slots | `IMPORTS` | the PE import directory |
+| the help text and its 10 constants | `HELP_MARKER` | the string by its first line; the two code references; the length constants around each by value |
+| 14 stock routines | `rust/src/offsets.rs` `stock::ROUTINES` | 40-byte heads (`set_bool` 96, `xml_comment_ctor` 128: MSVC gives sibling constructors the same first 80 bytes) |
+| 2 TinyXML vftables | `stock::VT_*_RTTI` | RTTI, as the vtable hook |
+| Hook.dll's 3 element routines | `offsets::text::*_SIG` | `SetLocation` checked where the vtable slot points; update and draw by unique match |
+
+Re-cutting one: find the routine in a fresh decompile (its strings, callers
+and the descriptions above), take `sigs.py <dll> <va> 40`, lengthen until
+it matches once, paste it with its 1.2.3.17-style address in the comment.
+`//ffxidb stock` prints what the Rust side resolved; the patcher prints its
+sites.
+
+## The 1.2.3.17 port (2026-11-11)
+
+Windower installed FFXIDB 1.2.3.17 (md5 `06ac62fec291e6a4c3b6939731287363`)
+and Hook.dll 4.7.9.8 (md5 `80fd0105c1eaea3221dfd9b8bee947dd`); this file,
+the name map and the patch had described 1.2.3.14. Every hooked instruction
+and every routine the patch calls is byte-identical in 1.2.3.17, only moved;
+the port was a pure address shift, which is what prompted the signatures.
+What moved, by region (new = old + shift):
+
+| region (1.2.3.14 addresses) | shift | examples |
+|---|---|---|
+| `TiXmlComment` ctor .. `~FfxiDB` (`13990`..`149d0`) | −0x40 | `SETTINGS_NODE` 14600 → 145c0 |
+| map records / saver (`225d0`..`239e2`, `23dd0`, `24180`) | −0x60 | `cave_save` 239e2 → 23982 |
+| settings getters/setters (`25f90`..`262d0`) | −0x250 | `GET_BOOL` 262d0 → 26080, `SET_BOOL` 26170 → 25f20 |
+| `ThreadProc` (`2ad00`) | −0x320 | → 2a9e0 |
+| settings loader, `~TiXmlAttributeSet` (`3aa70`..`3b7f0`) | −0x780 | `co_load_hook` 3b3eb → 3ac6b |
+| `operator new/delete`, sprites, `CreateInstance`, `OnLoad`..`OnIncomingPacket`, `FfxiDB::FfxiDB`, `ParseColor` (`43280`..`6b1f0`) | −0xc00 | `cave_unload` 6a476 → 69876 |
+| `SetOpacity` .. the whole minimap (`6bd00`..`76040`), TinyXML (`74e00`..), `WindowerPlugin` virtuals, `IPlugin` slots 11..16 | −0xb10 | `RenderImpl` 70b90 → 70080, `OnKey` default 777c0 → 76cb0 |
+| `IPlugin` slots 0..10 (`78870`..`78a50`) | −0xa80 | `Initialize` 78940 → 77ec0 |
+| `.rdata` (vtables, help text, IAT) | −0x1000 | FfxiDB vftable b54c4 → b44c4; TiXmlElement vftable b7294 → b62c4 (−0xfd0) |
+| `.data` | −0x1000 (section) | |
+
+So 1.2.3.17 removed about 0xc00 bytes before `OnLoad` (0x40 + 0x20 + 0x1f0
++ 0xd0 + 0x460 + 0x480, in those gaps), added 0xf0 between `ParseColor`
+and `SetOpacity`, and 0x90 in the `IPlugin::IncomingPacket` thunk (503 →
+647 bytes); no plugin logic the patch touches changed. The vtable layout,
+the object layout (`0x390` bytes, `+0x383` still padding) and the settings
+code are the same. Hook.dll 4.7.9.8: the text object's vtable is at
+`+0x1871d4` (was `+0x1861c4`) and its routines 0x30 later; the device
+wrapper's per-frame routines and the window-procedure hook 0x10 later;
+`PluginManager::LoadPlugin` at `1006eba0`. The old numbers are in the git
+history before this date (commit `e47b4b8` is the last 1.2.3.14 state).

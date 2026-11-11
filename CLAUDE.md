@@ -22,6 +22,11 @@ when a reload is needed. Run `(cd rust && cargo fmt && cargo test)` first.
 - Features read the game's own data at run time rather than shipping lists
   that go stale; extracting assets from the user's own files at build time
   is fine, checking binaries or extracted assets in is not.
+- No FFXIDB.dll or Hook.dll address is hard-coded: the patcher and
+  `ffxidb_rs` find every site and routine by byte signature (docs/patching.md
+  "Signatures"). A new hook or routine gets a signature cut with
+  `tools/analysis/sigs.py`, unique in the image, with the displaced
+  instructions spelled out at the front.
 - `docs/plugin-internals.md` records every reverse-engineered address and
   the dead ends with dates; keep it current when a hook or offset changes.
 - The README's feature list and `docs/patching.md` are the user-facing docs;

@@ -1,5 +1,5 @@
-//! Reverse-engineering aids behind `//ffxidb coords debug|mem|find|ptrs|dumpimg`
-//! and `//ffxidb track debug`.
+//! Reverse-engineering aids behind `//ffxidb coords debug|mem|find|ptrs|dumpimg`,
+//! `//ffxidb track debug` and `//ffxidb stock`.
 //! Nothing here is needed for the features; it is kept because finding the
 //! game's map view state (HANDOFF-coords.md) still needs it. Output format
 //! follows the assembly version: hex dwords, floats as raw IEEE bits.
@@ -31,6 +31,39 @@ pub fn run(host: &mut RealHost, what: Diag, ov: &Overlay) {
         Diag::Track => track(host, ov),
         Diag::Icons => icons(host, ov),
         Diag::Full => full(host, ov),
+        Diag::Stock => stock(host),
+    }
+}
+
+/// `stock`: the plugin's load address and every stock routine the patch
+/// resolved by signature (as RVAs, comparable across loads), then Hook.dll's.
+fn stock(host: &mut RealHost) {
+    let base = host.base;
+    host.print(&format!(
+        "FFXIDB stock routines (FFXIDB.dll at {}, RVAs):",
+        hx(base)
+    ));
+    let entries = host.glue.stock.map(|r| r.entries()).unwrap_or_default();
+    let mut line = String::new();
+    for (i, (name, va)) in entries.iter().enumerate() {
+        line.push_str(&format!("{name}={:06x} ", va.wrapping_sub(base)));
+        if i % 4 == 3 || i + 1 == entries.len() {
+            host.print(&format!("  {}", line.trim_end()));
+            line.clear();
+        }
+    }
+    let hook = module_base("Hook.dll");
+    match host.glue.hk {
+        Some(hk) => host.print(&format!(
+            "  Hook.dll at {}: element update={:06x} draw={:06x}",
+            hx(hook),
+            hk.update.wrapping_sub(hook),
+            hk.draw.wrapping_sub(hook)
+        )),
+        None => host.print(&format!(
+            "  Hook.dll at {}: element routines not resolved (the overlay is drawn by the engine)",
+            hx(hook)
+        )),
     }
 }
 

@@ -185,12 +185,17 @@ HANDOFF-coords.md     spec and status notes for the coordinate overlay
    ([docs/decompiling.md](docs/decompiling.md)), read
    [docs/plugin-internals.md](docs/plugin-internals.md), edit `patch/cave.asm`.
 
-## Target version
+## Supported builds
 
-Everything targets FFXIDB.dll **v1.2.3.14** (md5
-`9f2b05108d6ceed113fae1f1f2755498`). The hook addresses, the RVAs in
-`rust/src/offsets.rs` and the function-name map are version-specific; a
-different plugin version needs them re-derived.
+Nothing targets one plugin build: the patcher finds every site it edits by
+byte signature, and `ffxidb_rs.dll` finds the stock routines it calls the
+same way at load ([docs/patching.md](docs/patching.md), "Signatures"). The
+signatures were cut from FFXIDB.dll **v1.2.3.17** (md5
+`06ac62fec291e6a4c3b6939731287363`, what Windower installs as of
+2026-11-11) and also fit v1.2.3.14 (md5 `9f2b05108d6ceed113fae1f1f2755498`),
+which the patch was developed on; a build that only moves code needs no
+change, one that changes a hooked routine is refused by name. The
+reverse-engineering notes and the function-name map give 1.2.3.17 addresses.
 
 ## Scope and intent
 

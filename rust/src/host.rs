@@ -61,6 +61,8 @@ pub enum Diag {
     Icons,
     /// `full debug`: screen size, geometry, pan and zoom, the saved view.
     Full,
+    /// `stock`: where the stock FFXIDB and Hook.dll routines were found.
+    Stock,
 }
 
 pub trait Host {

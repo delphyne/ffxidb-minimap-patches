@@ -17,14 +17,13 @@ use crate::mem::Mem;
 use crate::menu::{FfxState, MapView};
 use crate::msvc::SsoString;
 use crate::offsets::tex::*;
-use crate::offsets::{
-    core, rva, text, this as fld, FALLBACK_FONT, FONT_WEIGHT_NORMAL, OVERLAY_ELEMENT,
-};
+use crate::offsets::{core, text, this as fld, FALLBACK_FONT, FONT_WEIGHT_NORMAL, OVERLAY_ELEMENT};
 use crate::offsets::{device, gfx, tixml};
 use crate::overlay::Overlay;
 use crate::pad::PadState;
 use crate::poi::{ready_block, Entry, MapRecord, PoiState};
 use crate::sprites::{IconArt, SpriteState};
+use crate::stock::Routines;
 use crate::widescan::{Tracking, WsState};
 use crate::winapi::{image_size, module_base, query};
 use crate::xml::{write_blocks, XmlSink};
@@ -136,6 +135,9 @@ pub struct Glue {
     /// The overlay text element, 0 until created.
     pub label: u32,
     pub hk: Option<HookRoutines>,
+    /// The stock routines, resolved by signature at `init` (`stock.rs`);
+    /// None until then, and the exports run no hook while it is.
+    pub stock: Option<Routines>,
     /// Square sprites ([`api::TEX_MASK`], [`api::TEX_FRAME`]) then the
     /// full-screen map's (white mask, clear frame); dword 0 is the texture.
     /// Boxed so their address is stable for the engine.
@@ -164,6 +166,7 @@ impl Default for Glue {
         Glue {
             label: 0,
             hk: None,
+            stock: None,
             sprites: Box::new([[0; SPRITE_DWORDS]; 4]),
             sprites_ok: false,
             full_sprites_ok: false,
@@ -206,6 +209,11 @@ impl<'a> RealHost<'a> {
         rd32(self.this + fld::CORE)
     }
 
+    /// The stock routines; the exports only build a host once they resolved.
+    fn stock(&self) -> &Routines {
+        self.glue.stock.as_ref().expect("stock routines resolved")
+    }
+
     /// The settings tree object lives *inside* the core context.
     fn settings_tree(&self) -> u32 {
         self.core() + core::SETTINGS_TREE
@@ -214,7 +222,7 @@ impl<'a> RealHost<'a> {
     fn settings_node(&self, key: &str) -> Option<u32> {
         let key = SsoString::new(key)?;
         unsafe {
-            Some(at!(SettingsNodeFn, self.base + rva::SETTINGS_NODE)(
+            Some(at!(SettingsNodeFn, self.stock().settings_node)(
                 self.settings_tree(),
                 &key,
             ))
@@ -237,7 +245,8 @@ impl<'a> RealHost<'a> {
             let el =
                 at!(Std2, vslot(coll, text::COLLECTION_GET_OR_CREATE))(coll, name.as_ptr() as u32);
             self.glue.label = el;
-            self.glue.hk = hookdll::resolve(&RealMem, el);
+            let hook = module_base("Hook.dll");
+            self.glue.hk = hookdll::resolve(&RealMem, el, hook, &image_copy(hook));
             if el != 0 {
                 at!(Std2, vslot(el, text::SET_WEIGHT))(el, FONT_WEIGHT_NORMAL);
             }
@@ -276,18 +285,11 @@ impl<'a> RealHost<'a> {
         if factory == 0 {
             return;
         }
-        let base = self.base;
+        let r = *self.stock();
         let mut ok = true;
         for (i, png) in [(FULL_MASK, art::WHITE_PNG), (FULL_FRAME, art::CLEAR_PNG)] {
-            ok &= unsafe {
-                make_sprite(
-                    base,
-                    factory,
-                    device,
-                    png,
-                    self.glue.sprites[i].as_mut_ptr(),
-                )
-            };
+            ok &=
+                unsafe { make_sprite(&r, factory, device, png, self.glue.sprites[i].as_mut_ptr()) };
         }
         self.glue.full_sprites_ok = ok;
         if !art::HAVE_ART {
@@ -298,30 +300,19 @@ impl<'a> RealHost<'a> {
             (api::TEX_MASK as usize, art::MASK_PNG),
             (api::TEX_FRAME as usize, art::FRAME_PNG),
         ] {
-            ok &= unsafe {
-                make_sprite(
-                    base,
-                    factory,
-                    device,
-                    png,
-                    self.glue.sprites[i].as_mut_ptr(),
-                )
-            };
+            ok &=
+                unsafe { make_sprite(&r, factory, device, png, self.glue.sprites[i].as_mut_ptr()) };
         }
         self.glue.sprites_ok = ok;
     }
 
     /// Release the square textures (store an empty sprite over each).
     pub fn release_sprites(&mut self) {
+        let sprite_store = self.stock().sprite_store;
         for s in self.glue.sprites.iter_mut() {
             if s[0] != 0 {
                 let mut empty = [0u32; SPRITE_DWORDS];
-                unsafe {
-                    at!(SpriteStoreFn, self.base + rva::SPRITE_STORE)(
-                        s.as_mut_ptr(),
-                        empty.as_mut_ptr(),
-                    )
-                };
+                unsafe { at!(SpriteStoreFn, sprite_store)(s.as_mut_ptr(), empty.as_mut_ptr()) };
             }
         }
         self.glue.sprites_ok = false;
@@ -395,7 +386,7 @@ impl<'a> RealHost<'a> {
         icons: &crate::settings::Icons,
         full: &crate::settings::Full,
     ) {
-        let mut sink = RealXml { base: self.base };
+        let mut sink = RealXml { r: *self.stock() };
         write_blocks(&mut sink, global, coords, track, icons, full);
     }
 }
@@ -451,7 +442,7 @@ const _: () = assert!(std::mem::size_of::<RhwTexVertex>() == device::TEX_VERTEX_
 /// Decode one PNG into `dest` through the plugin's texture factory: create a
 /// decoder, feed it the bytes, build the sprite, release the decoder, store.
 /// The path the stock resources 101..106 take.
-unsafe fn make_sprite(base: u32, factory: u32, device: u32, png: &[u8], dest: *mut u32) -> bool {
+unsafe fn make_sprite(r: &Routines, factory: u32, device: u32, png: &[u8], dest: *mut u32) -> bool {
     let mut decoder: u32 = 0;
     at!(
         unsafe extern "system" fn(u32, *mut u32),
@@ -465,12 +456,12 @@ unsafe fn make_sprite(base: u32, factory: u32, device: u32, png: &[u8], dest: *m
         vslot(decoder, DECODER_INIT_MEMORY)
     )(decoder, png.as_ptr(), png.len() as u32);
     let mut tmp = [0u32; SPRITE_DWORDS];
-    at!(SpriteCreateFn, base + rva::SPRITE_CREATE)(tmp.as_mut_ptr(), device, factory, decoder);
+    at!(SpriteCreateFn, r.sprite_create)(tmp.as_mut_ptr(), device, factory, decoder);
     at!(
         unsafe extern "system" fn(u32),
         vslot(decoder, DECODER_RELEASE)
     )(decoder);
-    at!(SpriteStoreFn, base + rva::SPRITE_STORE)(dest, tmp.as_mut_ptr());
+    at!(SpriteStoreFn, r.sprite_store)(dest, tmp.as_mut_ptr());
     read_unaligned(dest) != 0
 }
 
@@ -507,9 +498,9 @@ pub fn print_raw(this: u32, line: &str) {
 
 /// The stock full settings rewrite (what `//ffxidb save` does). It calls back
 /// into `save_global`, so it must not run while the state lock is held.
-pub fn save_all_raw(this: u32, base: u32) {
+pub fn save_all_raw(this: u32, save_all: u32) {
     let tree = rd32(this + fld::CORE) + core::SETTINGS_TREE;
-    unsafe { at!(ThisCall0, base + rva::SAVE_ALL)(tree) };
+    unsafe { at!(ThisCall0, save_all)(tree) };
 }
 
 impl RealHost<'_> {
@@ -651,9 +642,7 @@ impl Host for RealHost<'_> {
             return None;
         }
         let mut out = [0f32; 2];
-        unsafe {
-            at!(MapCoordsFn, self.base + rva::MAP_COORDS)(c + core::MAP_DATA, &mut out, entity)
-        };
+        unsafe { at!(MapCoordsFn, self.stock().map_coords)(c + core::MAP_DATA, &mut out, entity) };
         Some((out[0], out[1]))
     }
 
@@ -672,7 +661,7 @@ impl Host for RealHost<'_> {
         ];
         let mut out = [0f32; 2];
         unsafe {
-            at!(MapCoordsFn, self.base + rva::MAP_COORDS)(
+            at!(MapCoordsFn, self.stock().map_coords)(
                 c + core::MAP_DATA,
                 &mut out,
                 fake.as_ptr() as u32,
@@ -730,7 +719,7 @@ impl Host for RealHost<'_> {
             return None;
         }
         let rec = unsafe {
-            at!(MapRecordFn, self.base + rva::MAP_RECORD)(c + core::MAP_DATA, zone as u32, submap)
+            at!(MapRecordFn, self.stock().map_record)(c + core::MAP_DATA, zone as u32, submap)
         };
         if rec == 0 {
             return None;
@@ -775,7 +764,7 @@ impl Host for RealHost<'_> {
 
     fn draw_triangles(&mut self, verts: &[ColorVertex]) {
         // The state and call sequence of the stock range-ring drawer
-        // (`1006ddb0`): diffuse colour and alpha from the vertex, no texture,
+        // (`1006d2a0`): diffuse colour and alpha from the vertex, no texture,
         // XYZRHW|DIFFUSE vertices with the half-pixel offset the stock quads
         // use. RenderImpl re-sets every state it needs at the start of the
         // next frame, and Hook.dll's text draw (which follows) sets its own.
@@ -905,9 +894,7 @@ impl Host for RealHost<'_> {
 
     fn settings_get_bool(&self, key: &str) -> bool {
         match self.settings_node(key) {
-            Some(node) if node != 0 => unsafe {
-                at!(GetBoolFn, self.base + rva::GET_BOOL)(node) != 0
-            },
+            Some(node) if node != 0 => unsafe { at!(GetBoolFn, self.stock().get_bool)(node) != 0 },
             _ => false,
         }
     }
@@ -915,7 +902,7 @@ impl Host for RealHost<'_> {
         if let Some(node) = self.settings_node(key) {
             if node != 0 {
                 let v = value as u8;
-                unsafe { at!(SetBoolFn, self.base + rva::SET_BOOL)(node, &v) };
+                unsafe { at!(SetBoolFn, self.stock().set_bool)(node, &v) };
             }
         }
     }
@@ -1037,7 +1024,13 @@ impl Host for RealHost<'_> {
 // the loader read as empty (the 2026-10-21 persistence bug).
 
 struct RealXml {
-    base: u32,
+    r: Routines,
+}
+
+impl RealXml {
+    fn stock(&self) -> &Routines {
+        &self.r
+    }
 }
 
 #[repr(C, align(4))]
@@ -1051,14 +1044,14 @@ impl XmlSink for RealXml {
         let mut t = ElemTemp([0; tixml::ELEM_TEMP_SIZE]);
         let p = t.0.as_mut_ptr();
         unsafe {
-            at!(XmlCtorFn, self.base + rva::XML_ELEM_CTOR)(p, z.as_ptr());
-            let node = at!(XmlInsertFn, self.base + rva::XML_INSERT)(parent, p);
+            at!(XmlCtorFn, self.stock().xml_elem_ctor)(p, z.as_ptr());
+            let node = at!(XmlInsertFn, self.stock().xml_insert)(parent, p);
             let elem = at!(ToElementFn, vslot(node, 0x14))(node);
             // destroy the temp the way the stock code does
-            write_unaligned(p as *mut u32, self.base + rva::VT_XML_ELEM);
-            at!(XmlDtorFn, self.base + rva::XML_ELEM_DTOR)(p);
-            at!(XmlDtorFn, self.base + rva::XML_ATTR_DTOR)(p.add(tixml::ATTR_SET as usize));
-            at!(XmlDtorFn, self.base + rva::XML_NODE_DTOR)(p);
+            write_unaligned(p as *mut u32, self.stock().vt_xml_elem);
+            at!(XmlDtorFn, self.stock().xml_elem_dtor)(p);
+            at!(XmlDtorFn, self.stock().xml_attr_dtor)(p.add(tixml::ATTR_SET as usize));
+            at!(XmlDtorFn, self.stock().xml_node_dtor)(p);
             elem
         }
     }
@@ -1068,13 +1061,13 @@ impl XmlSink for RealXml {
         let mut t = TextTemp([0; tixml::TEXT_TEMP_SIZE]);
         let p = t.0.as_mut_ptr();
         unsafe {
-            at!(XmlCtorFn, self.base + rva::XML_COMMENT_CTOR)(p, z.as_ptr());
-            write_unaligned(p as *mut u32, self.base + rva::VT_XML_TEXT);
+            at!(XmlCtorFn, self.stock().xml_comment_ctor)(p, z.as_ptr());
+            write_unaligned(p as *mut u32, self.stock().vt_xml_text);
             write_unaligned(p.add(tixml::TYPE as usize) as *mut u32, tixml::T_TEXT);
             write_unaligned(p.add(tixml::TEXT_CDATA as usize) as *mut u32, 0);
-            at!(XmlInsertFn, self.base + rva::XML_INSERT)(parent, p);
-            write_unaligned(p as *mut u32, self.base + rva::VT_XML_TEXT);
-            at!(XmlDtorFn, self.base + rva::XML_NODE_DTOR)(p);
+            at!(XmlInsertFn, self.stock().xml_insert)(parent, p);
+            write_unaligned(p as *mut u32, self.stock().vt_xml_text);
+            at!(XmlDtorFn, self.stock().xml_node_dtor)(p);
         }
     }
 }

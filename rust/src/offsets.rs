@@ -1,6 +1,6 @@
 //! Every number that was reverse-engineered out of a binary, in one place.
-//! All are for FFXIDB.dll v1.2.3.14, the Hook.dll shipped with it (md5
-//! `ff0f1df1...`), and the FFXiMain.dll of 2026-10-21. The sources and the
+//! All are for FFXIDB.dll v1.2.3.17, the Hook.dll shipped with it (4.7.9.8, md5
+//! `80fd0105...`), and the FFXiMain.dll of 2026-10-21. The sources and the
 //! reasoning are in docs/plugin-internals.md; this file only restates them.
 
 /// Fields of the minimap state (`this` of RenderImpl, MouseImpl, the
@@ -23,7 +23,7 @@ pub mod this {
     pub const CENTER_Y: u32 = 0x020;
     pub const DIAMETER: u32 = 0x024; // f32, map quad width in units; clip radius = DIAMETER * PPU / 2; also the UV window on both axes
     pub const MAP_H: u32 = 0x028; // f32, map quad height in units (RenderImpl `param_1[10]`; the quad is DIAMETER x MAP_H units)
-    pub const OPACITY: u32 = 0x030; // u8, alpha 0..255: SetOpacity (`1006bd00`) stores percent * 2.55; RenderImpl's map/frame diffuse is alpha<<24 | 0xffffff
+    pub const OPACITY: u32 = 0x030; // u8, alpha 0..255: SetOpacity (`1006b1f0`) stores percent * 2.55; RenderImpl's map/frame diffuse is alpha<<24 | 0xffffff
     pub const FRAME_W: u32 = 0x0a0; // f32, frame width in units
     pub const FRAME_H: u32 = 0x0a4;
     pub const PLAYER_U: u32 = 0x0a8; // f32, player map px * MAP_U_PER_PX (set by RenderImpl)
@@ -44,10 +44,10 @@ pub mod this {
     /// Byte: the zone is known and the player entity exists (UpdateImpl
     /// sets it once it has resolved the submap, clears it while zoning).
     pub const ZONE_READY: u32 = 0x239;
-    /// Byte: the map texture exists. `CreateMapTexture` (`1006f780`) sets
+    /// Byte: the map texture exists. `CreateMapTexture` (`1006ec70`) sets
     /// it on success; UpdateImpl clears it before each reload, and in an
     /// area the client has no map for it stays clear. RenderImpl draws
-    /// only when all three bytes are set (`10070bbc`.. the first thing it
+    /// only when all three bytes are set (`100700ac`.. the first thing it
     /// tests), so "there is a map" means the three together.
     pub const MAP_READY: u32 = 0x23a;
     pub const SQUARE_FLAG: u32 = 0x383; // byte, added by the patch (was padding)
@@ -144,24 +144,50 @@ pub mod gfx {
     pub const UI_W: u32 = 0x316c; // i32, UI width ("l1")
 }
 
-/// Stock FFXIDB routines, as RVAs from the DLL's load address.
-pub mod rva {
-    pub const SETTINGS_NODE: u32 = 0x014600; // thiscall(tree, &std::string key) -> node
-    pub const GET_BOOL: u32 = 0x0262d0; // thiscall(node) -> al
-    pub const SET_BOOL: u32 = 0x026170; // thiscall(node, &bool)
-    pub const SPRITE_CREATE: u32 = 0x0675a0; // stdcall(out, device, factory, decoder): ends in `ret 0x10`
-    pub const SPRITE_STORE: u32 = 0x0677e0; // thiscall(dest, &tmp)
-    pub const MAP_COORDS: u32 = 0x022620; // thiscall(core+0x10, float out[2], entity)
-    pub const MAP_RECORD: u32 = 0x0225d0; // thiscall(core+0x10, u16 zone, u32 submap) -> record*, 0 if none
-    pub const SAVE_ALL: u32 = 0x0238d0; // thiscall(tree): rewrite settings/FFXIDB.xml
-    pub const XML_ELEM_CTOR: u32 = 0x075e70; // thiscall(temp, const char*) TiXmlElement
-    pub const XML_COMMENT_CTOR: u32 = 0x013990; // thiscall(temp, const char*) TiXmlComment
-    pub const XML_INSERT: u32 = 0x076110; // thiscall(parent, const TiXmlNode*) InsertEndChild
-    pub const XML_ELEM_DTOR: u32 = 0x075910; // thiscall(temp)
-    pub const XML_ATTR_DTOR: u32 = 0x03aa70; // thiscall(temp + 0x40)
-    pub const XML_NODE_DTOR: u32 = 0x0761e0; // thiscall(temp)
-    pub const VT_XML_ELEM: u32 = 0x0b7294; // TiXmlElement vftable
-    pub const VT_XML_TEXT: u32 = 0x0b001c; // TiXmlText vftable
+/// Stock FFXIDB routines the features call, found in the loaded image by
+/// byte signature at `init` (`stock.rs`): a Windower-style pattern (hex
+/// pairs, `??` any byte) that must match exactly once, the routine starting
+/// at the match. Cut from 1.2.3.17 (each comment gives that build's RVA)
+/// with every absolute address and rel32 wildcarded, so a build that only
+/// moved code, as 1.2.3.14 -> 1.2.3.17 did, still resolves; one that
+/// changed a routine's head fails by name and the features stay off.
+pub mod stock {
+    /// (field name, signature), in `Routines` field order.
+    pub const ROUTINES: [(&str, &str); 14] = [
+        // 0145c0 thiscall(tree, &std::string key) -> node (the red-black map at tree+0x40)
+        ("settings_node", "81EC88000000A1????????33C4898424840000008BC18944240C83C0408944240853558B008BAC24"),
+        // 026080 thiscall(node) -> al: the node's value string (at +0x20, or +0x50 when the byte at +4 is set) is not "false"
+        ("get_bool", "558BEC83E4F883EC24A1????????33C489442420C7042400000000B85000000080790400BA200000"),
+        // 025f20 thiscall(node, &bool): formats the value into the node's string (the dispatcher's Show* setter)
+        ("set_bool", "538BDC83EC0883E4F883C404558B6B04896C24048BEC6AFF68????????64A100000000505383EC2CA1????????33C58945EC56508D45F464A3000000008BF18D45E483EC08C700000000008D4DE48B4308C745E4000000508A008845E88BC4C7"),
+        // 0669a0 stdcall(out, device, factory, decoder): ends in `ret 0x10`
+        ("sprite_create", "558BEC6AFF68????????64A1000000005083EC305657A1????????33C5508D45F464A300000000C7"),
+        // 066be0 thiscall(dest, &tmp)
+        ("sprite_store", "538BDC83EC0883E4F883C404558B6B04896C24048BEC6AFF68????????64A10000000050535156A1"),
+        // 0225c0 thiscall(core+0x10, float out[2], entity)
+        ("map_coords", "558BEC83E4F88B450C83EC08568B7508578BF985C00F84????????F30F105004F30F10480CF30F10"),
+        // 022570 thiscall(core+0x10, u16 zone, u32 submap) -> record*, 0 if none (14-byte records, id < 0x1000)
+        ("map_record", "8B01565785C074366683380076308B542410BF00100000668B74240C0F1F40000FB708663BCF7316"),
+        // 023870 thiscall(tree): rewrite settings/FFXIDB.xml
+        ("save_all", "558BEC6AFF68????????64A1000000005081EC44020000A1????????33C58945F05657508D45F464"),
+        // 075360 thiscall(temp, const char*) TiXmlElement (type 1 at +0x14)
+        ("xml_elem_ctor", "558BEC6AFF68????????64A10000000050515657A1????????33C5508D45F464A3000000008BF18975F0C74608FFFFFF"),
+        // 013950 thiscall(temp, const char*) TiXmlComment (type 2 at +0x14; the TiXmlText-shaped sibling at 0235c0 shares its first 80 bytes)
+        ("xml_comment_ctor", "558BEC6AFF68????????64A1000000005083EC0856A1????????33C5508D45F464A3000000008BF18975ECC74608FFFFFFFF8D4E20C74604FFFFFFFF0F57C0C7460C000000000F1101C7411000000000C741140F000000C60100C7461000000000C7461402000000C7461800000000C7461C00000000C7463800000000C7463C"),
+        // 075600 thiscall(parent, const TiXmlNode*) InsertEndChild
+        ("xml_insert", "568BF18B4C2408837914000F85????????578BFE85F674128B078BCFFF501085C0750E8B7F1085FF"),
+        // 074e00 thiscall(temp): the element part of ~TiXmlElement
+        ("xml_elem_dtor", "53558BE956578B751885F674120F1F008BCE8B763C6A018B01FF1085F675F1C74518000000008D5D"),
+        // 03a2f0 thiscall(temp + 0x40): ~TiXmlAttributeSet
+        ("xml_attr_dtor", "568BF18B4E4083F90F76288B462C41????????000072128B50FC83C1232BC283C0FC83F81F77688B"),
+        // 0756d0 thiscall(temp): ~TiXmlNode
+        ("xml_node_dtor", "56578BF98B7718C707????????85F6740F8BCE8B763C6A018B01FF1085F675F18B4F3483F90F7628"),
+    ];
+    /// The two vftables the XML writer stamps on its temporaries, found
+    /// through their RTTI type descriptors (`stock::rtti_vftable`): 0b62c4
+    /// and 0af01c in 1.2.3.17.
+    pub const VT_XML_ELEM_RTTI: &str = ".?AVTiXmlElement@@";
+    pub const VT_XML_TEXT_RTTI: &str = ".?AVTiXmlText@@";
 }
 
 /// TinyXML node layout (MSVC build inside FFXIDB).
@@ -196,11 +222,19 @@ pub mod text {
     pub const SET_BG_BORDER: u32 = 0x50;
     pub const DRAW_VISIBLE: u32 = 0xe2; // byte the draw pass checks
 
-    /// Hook.dll RVAs (relocated at run time; see `hookdll`).
-    pub const VTBL_RVA: u32 = 0x1861c4;
-    pub const SET_LOCATION_RVA: u32 = 0x077fd0;
-    pub const UPDATE_RVA: u32 = 0x0789b0; // thiscall(el)
-    pub const DRAW_RVA: u32 = 0x0796e0; // thiscall(el)
+    /// Hook.dll's element routines, found in its loaded image by signature
+    /// (`hookdll`); the RVAs in the comments are Hook.dll 4.7.9.8's.
+    /// `SetLocation` (078000; the vtable slot `SET_LOCATION` must point at
+    /// a match) is the check that the vtable is a Hook.dll text element's:
+    /// it locks the element mutex at +0xb0 and compares the floats at +0x50.
+    pub const SET_LOCATION_SIG: &str =
+        "558BEC56578B7D088DB7B000000056E8????????83C40485C075508B462C3DFF";
+    /// The element update, thiscall(el) (0789e0): returns at once unless the
+    /// dirty byte +0xe0 (and alive +0x1c) is set.
+    pub const UPDATE_SIG: &str = "558BEC6AFF68????????64A1000000005081EC2C010000A1????????33C58945F05657508D45F464A3000000008BF989BD74FFFFFF80BFE000000000";
+    /// The element draw, thiscall(el) (079710): requires +0xe2 and +0x1c,
+    /// then sets FVF 0x144 and the render states.
+    pub const DRAW_SIG: &str = "568BF180BEE2000000000F84????????807E1C000F84????????8B46206844010000508B00FF90300100008B46206A01";
 
     /// Text collection (from the text service's vtable slot 0x10).
     pub const SERVICE_GET_COLLECTION: u32 = 0x10;
@@ -213,7 +247,7 @@ pub mod text {
 /// The device wrapper at `this + DEVICE`: stdcall methods with the device as
 /// the first stack argument (push args, push device, call; no caller cleanup
 /// in the stock code). Slots and the Direct3D constants the stock range-ring
-/// drawer (`1006ddb0`) passes to them.
+/// drawer (`1006d2a0`) passes to them.
 pub mod device {
     pub const SET_TEXTURE: u32 = 0x0f4; // (dev, stage, texture)
     pub const SET_STAGE_STATE: u32 = 0x0fc; // (dev, stage, D3DTSS_*, value)
@@ -307,7 +341,7 @@ pub mod poi {
     pub const E_X: usize = 0x08; // i32, world X (entity +4) in yalms * 1000
     pub const E_Y: usize = 0x0c; // i32, world Y (entity +0xc) in yalms * 1000
     pub const COORD_SCALE: f32 = 0.001;
-    /// The plugin's map record (`FUN_100225d0`): scale byte, i16 offsets.
+    /// The plugin's map record (`FUN_10022570`): scale byte, i16 offsets.
     pub const REC_SCALE: u32 = 0x05;
     pub const REC_OFF_X: u32 = 0x0a;
     pub const REC_OFF_Y: u32 = 0x0c;

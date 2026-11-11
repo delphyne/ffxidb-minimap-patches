@@ -20,20 +20,37 @@ use crate::engine::{self, Glue, RealHost, RealMem};
 use crate::host::{Diag, Host};
 use crate::msvc::{read_string, read_tokens};
 use crate::overlay::Overlay;
-use crate::xml;
+use crate::{stock, xml};
 
 struct State {
     base: u32,
     overlay: Overlay,
     glue: Glue,
+    /// Why `glue.stock` is None, for the one-line report.
+    stock_err: String,
 }
 
 impl State {
+    /// Resolve the stock routines in the plugin image loaded at `base`
+    /// (`stock::resolve`); with none resolved every hook behaves as stock.
     fn new(base: u32) -> State {
+        let mut glue = Glue::default();
+        let stock_err = if base == 0 {
+            "ffxidb_rs was not initialised by the shim".to_string()
+        } else {
+            match stock::resolve(base, &engine::image_copy(base)) {
+                Ok(r) => {
+                    glue.stock = Some(r);
+                    String::new()
+                }
+                Err(e) => e,
+            }
+        };
         State {
             base,
             overlay: Overlay::default(),
-            glue: Glue::default(),
+            glue,
+            stock_err,
         }
     }
 }
@@ -43,6 +60,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 /// The last plugin object seen, for the failure report (some slots carry none).
 static LAST_THIS: AtomicU32 = AtomicU32::new(0);
+/// Set once the unresolved-build report has been printed.
+static UNRESOLVED_REPORTED: AtomicBool = AtomicBool::new(false);
 
 static API: ApiTable = ApiTable {
     init,
@@ -73,8 +92,19 @@ pub extern "C" fn ffxidb_rs_api(version: u32) -> *const ApiTable {
 }
 
 /// Run `f` with the overlay and a host for `this`; `fallback` on panic or
-/// when disabled.
+/// when disabled, and (unless `needs_stock` is false: the slot calls no
+/// stock routine) when the stock routines did not resolve in this plugin
+/// build, which is reported to the chat log once.
 fn with_state<R>(this: u32, fallback: R, f: impl FnOnce(&mut Overlay, &mut RealHost) -> R) -> R {
+    with_state_opt(this, fallback, true, f)
+}
+
+fn with_state_opt<R>(
+    this: u32,
+    fallback: R,
+    needs_stock: bool,
+    f: impl FnOnce(&mut Overlay, &mut RealHost) -> R,
+) -> R {
     if DISABLED.load(Ordering::Relaxed) {
         return fallback;
     }
@@ -82,25 +112,40 @@ fn with_state<R>(this: u32, fallback: R, f: impl FnOnce(&mut Overlay, &mut RealH
         LAST_THIS.store(this, Ordering::Relaxed);
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let (result, save, base) = {
+        let (result, save, save_all) = {
             let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
             let st = guard.get_or_insert_with(|| State::new(0));
+            if needs_stock && st.glue.stock.is_none() {
+                if this != 0 && !UNRESOLVED_REPORTED.swap(true, Ordering::Relaxed) {
+                    engine::print_raw(
+                        this,
+                        &format!(
+                            "FFXIDB: ffxidb_rs: {}; patch features are off.",
+                            st.stock_err
+                        ),
+                    );
+                }
+                return None;
+            }
+            let save_all = st.glue.stock.map_or(0, |r| r.save_all);
             let State {
                 base,
                 overlay,
                 glue,
+                ..
             } = &mut *st;
             let mut host = RealHost::new(this, *base, glue);
             let r = f(overlay, &mut host);
-            (r, host.save_requested, *base)
+            (r, host.save_requested, save_all)
         }; // lock released here
-        if save && this != 0 && base != 0 {
-            engine::save_all_raw(this, base); // re-enters via save_global
+        if save && this != 0 && save_all != 0 {
+            engine::save_all_raw(this, save_all); // re-enters via save_global
         }
-        result
+        Some(result)
     }));
     match outcome {
-        Ok(r) => r,
+        Ok(Some(r)) => r,
+        Ok(None) => fallback,
         Err(e) => {
             DISABLED.store(true, Ordering::Relaxed);
             report_panic(e);
@@ -136,6 +181,7 @@ extern "system" fn init(base: u32) {
         *guard = Some(State::new(base));
     });
     DISABLED.store(false, Ordering::Relaxed);
+    UNRESOLVED_REPORTED.store(false, Ordering::Relaxed);
 }
 
 extern "system" fn apply_settings(this: u32) {
@@ -193,8 +239,10 @@ extern "system" fn unload(plugin: u32) {
     });
 }
 
+/// Reads the element through plain memory only, so it runs in an
+/// unrecognised plugin build too (the smoke test relies on that).
 extern "system" fn load_element(elem: u32) -> u32 {
-    with_state(0, 0, |ov, _| {
+    with_state_opt(0, 0, false, |ov, _| {
         xml::load_element(
             &RealMem,
             elem,

@@ -90,7 +90,7 @@ core and FFXiMain; `MockHost` in tests).
 | module | holds |
 |---|---|
 | `offsets` | every reverse-engineered number, restated from docs/plugin-internals.md |
-| `engine` | `RealHost`: the plugin object's fields, stock FFXIDB routines by RVA (thiscall), Hook.dll's element (stdcall vtable + its update/draw routines), the device wrapper (solid triangles), the chat service, the texture factory, TinyXML through the stock constructors, FFXiMain's image for the signature scan |
+| `engine` | `RealHost`: the plugin object's fields, stock FFXIDB routines resolved by signature at `init` (`stock`, thiscall), Hook.dll's element (stdcall vtable + its update/draw routines), the device wrapper (solid triangles), the chat service, the texture factory, TinyXML through the stock constructors, FFXiMain's image for the signature scan |
 | `debug` | the reverse-engineering aids (`coords debug|mem|find|ptrs|dumpimg`) |
 | `winapi` | hand-declared kernel32 imports |
 | `exports` | `ffxidb_rs_api` and the slots; the state lock; `catch_unwind` at every boundary |

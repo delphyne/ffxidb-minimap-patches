@@ -9,8 +9,8 @@
 #include <string.h>
 
 /* keep in step with patch/rs_api.inc (RS_API_VERSION, slot count) */
-#define API_VERSION 3
-#define API_SLOTS 13
+#define API_VERSION 4
+#define API_SLOTS 14
 
 typedef void *(__cdecl *api_fn)(unsigned version);
 typedef void (__stdcall *init_fn)(unsigned base);
@@ -42,7 +42,10 @@ int main(void) {
     if (!tab) { printf("FAIL: version %u rejected\n", API_VERSION); return 1; }
     for (int i = 0; i < API_SLOTS; i++)
         if (!tab[i]) { printf("FAIL: slot %d is null\n", i); return 1; }
-    ((init_fn)tab[0])(0x10000000);
+    /* init with an image that is not FFXIDB.dll: the stock routines do not
+     * resolve, which must disable the features, not crash (load_element
+     * below reads plain memory and still runs) */
+    ((init_fn)tab[0])((unsigned)GetModuleHandleW(NULL));
 
     static unsigned char coords[0x8c], enabled[0x8c], text[0x44], other[0x8c];
     *(unsigned *)(coords + N_TYPE) = 1; set_str(coords, "Coords");

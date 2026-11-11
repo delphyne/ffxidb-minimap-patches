@@ -10,7 +10,7 @@
 //!
 //! * host-independent logic, unit-tested with `cargo test` on any machine:
 //!   [`parse`], [`settings`], [`grid`], [`layout`], [`mapcal`], [`xml`],
-//!   [`msvc`], [`menu`], [`hookdll`], [`sig`], [`widescan`], [`marker`],
+//!   [`msvc`], [`menu`], [`hookdll`], [`stock`], [`sig`], [`widescan`], [`marker`],
 //!   [`poi`], [`icons`], [`sprites`], [`full`], [`overlay`], [`command`], [`api`]
 //! * the abstraction between the two: [`host::Host`] and [`mem::Mem`]
 //! * Windows/x86-only glue that talks to the plugin object, the Windower core
@@ -40,6 +40,7 @@ pub mod poi;
 pub mod settings;
 pub mod sig;
 pub mod sprites;
+pub mod stock;
 pub mod widescan;
 pub mod xhook;
 pub mod xml;
