@@ -137,6 +137,13 @@ enabled):
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
   <setting> <value>` sets one; they persist as a `<Coords>` block in
   `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
+- **Build check** — `//ffxidb stock`. Not a feature but the first thing to
+  run after a Windower update: prints where the patch found the stock
+  routines it calls in this plugin build, and Hook.dll's text-element
+  routines, as RVAs. Everything above is located by byte signature at
+  patch and load time ([Supported builds](#supported-builds)); when a
+  routine cannot be found, the features stay off and the plugin says
+  which one, once.
 
 ## No binaries here
 
