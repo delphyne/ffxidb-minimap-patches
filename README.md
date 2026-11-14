@@ -65,11 +65,15 @@ enabled):
   game's own map. It opens showing the whole map (the fit is the
   screen's smaller side, whatever the mask); `full zoom <percent of fit>`
   sets the opening zoom and persists as a `<Full>` block.
-  `full opacity <percent>` gives the full map an opacity of its own (the
-  map and frame quads' alpha, what the stock `opacity` sets for the
-  minimap); `full opacity minimap` (the default) leaves it at whatever the
-  minimap's is. Saved as `<Opacity>` in the `<Full>` block, a plain
-  percentage or the word `minimap`. `full iconsize <n>` sizes the points
+  The full map has two opacities (the map and frame quads' alpha, what
+  the stock `opacity` sets for the minimap): `full opacity <percent>`
+  while you stand still (default 100) and `full movingopacity <percent>`
+  while you walk (default 50); when you set off it fades to the moving
+  one over about half a second, and when you stop it fades back. Set
+  the two equal for a steady map. `full opacity minimap` makes the still
+  opacity whatever the minimap's is. Saved as `<Opacity>` (a plain
+  percentage or the word `minimap`) and `<MovingOpacity>` in the `<Full>`
+  block. `full iconsize <n>` sizes the points
   of interest on the full map apart from the minimap's `icons size`
   (same units and limits, saved as `<IconSize>`).
   The coordinate overlay, when enabled, follows the pointer on it, and

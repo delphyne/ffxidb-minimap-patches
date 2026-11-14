@@ -482,7 +482,7 @@ impl Block for Icons {
 // ---------------------------------------------------------------------------
 // <Full>: the full-screen map
 
-pub const FULL_KEYS: [&str; 7] = [
+pub const FULL_KEYS: [&str; 8] = [
     "Zoom",
     "CloseKey",
     "CancelButton",
@@ -490,6 +490,7 @@ pub const FULL_KEYS: [&str; 7] = [
     "HoldButton",
     "IconSize",
     "Mask",
+    "MovingOpacity",
 ];
 pub const F_ZOOM: usize = 0;
 pub const F_CLOSE_KEY: usize = 1;
@@ -498,6 +499,7 @@ pub const F_OPACITY: usize = 3;
 pub const F_HOLD_BUTTON: usize = 4;
 pub const F_ICON_SIZE: usize = 5;
 pub const F_MASK: usize = 6;
+pub const F_MOVING_OPACITY: usize = 7;
 /// The `Mask` limits, hundredths of the screen height: 0.05 to 4.
 pub const MIN_MASK: u32 = 5;
 pub const MAX_MASK: u32 = 400;
@@ -508,15 +510,18 @@ pub const MAX_MASK: u32 = 400;
 /// button that closes it (a raw XInput button, a `pad::XINPUT_BUTTONS`
 /// mask by name like `HoldButton`, 0 = `none`; `full pad` prints the
 /// names as they are pressed), and the
-/// opacity of the full map as a percentage (`None` = `minimap`: whatever
-/// the minimap's own `Opacity` is at the time, the default), and the raw
+/// opacity of the full map while the player stands still, as a percentage
+/// (100 by default; `None` = `minimap`: whatever the minimap's own
+/// `Opacity` is at the time), and the raw
 /// XInput button the sticks pan and zoom the map behind (a
 /// `pad::XINPUT_BUTTONS` mask, 0 = `none`: the sticks always do; the
 /// right bumper by default), and the points of interest's size on the
 /// full map (what `<Icons>` `Size` is on the minimap, the same units and
 /// limits), and the mask: the side of the square the map is seen
 /// through, as a fraction of the screen's height in hundredths (100 = the
-/// full height, 50 = half of it, centred either way), apart from the zoom.
+/// full height, 50 = half of it, centred either way), apart from the zoom,
+/// and the opacity while the player is moving, a percentage (50 by
+/// default; the map fades between the two over `full::FADE_MS`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub zoom: u32,
@@ -526,6 +531,7 @@ pub struct Full {
     pub hold_button: u16,
     pub icon_size: u32,
     pub mask: u32,
+    pub moving_opacity: u32,
 }
 
 impl Default for Full {
@@ -534,10 +540,11 @@ impl Default for Full {
             zoom: 0,
             close_key: crate::offsets::windower::DIK_ESCAPE,
             cancel_button: 0,
-            opacity: None,
+            opacity: Some(100),
             hold_button: crate::offsets::pad::DEFAULT_HOLD_BUTTON,
             icon_size: Icons::default().size,
             mask: 100,
+            moving_opacity: 50,
         }
     }
 }
@@ -606,6 +613,13 @@ impl Block for Full {
                 }
                 self.mask = v;
             }
+            F_MOVING_OPACITY => {
+                let v = parse_uint(value).ok_or(BadValue)?;
+                if v > 100 {
+                    return Err(BadValue);
+                }
+                self.moving_opacity = v;
+            }
             _ => return Err(BadValue),
         }
         Ok(())
@@ -623,6 +637,7 @@ impl Block for Full {
             F_HOLD_BUTTON => crate::pad::xinput_button_name(self.hold_button),
             F_ICON_SIZE => self.icon_size.to_string(),
             F_MASK => fmt_hundredths(self.mask),
+            F_MOVING_OPACITY => self.moving_opacity.to_string(),
             _ => String::new(),
         }
     }
@@ -876,7 +891,7 @@ mod tests {
         assert_eq!(f.format(F_ZOOM), "250");
         assert!(f.set(F_ZOOM, b"10001").is_err());
         assert!(f.set(F_ZOOM, b"x").is_err());
-        assert!(f.set(5, b"1").is_err());
+        assert!(f.set(8, b"1").is_err());
         assert_eq!(f.zoom, 250);
         assert_eq!(f.close_key, 1, "Escape by default");
         assert_eq!(Full::find_key(b"closekey"), Some(F_CLOSE_KEY));
@@ -902,8 +917,8 @@ mod tests {
         assert_eq!(f.cancel_button, 0x2000, "a bad value leaves it alone");
         f.set(F_CANCEL_BUTTON, b"None").unwrap();
         assert_eq!(f.cancel_button, 0);
-        assert_eq!(f.opacity, None, "follows the minimap by default");
-        assert_eq!(f.format(F_OPACITY), "minimap");
+        assert_eq!(f.opacity, Some(100), "opaque while standing by default");
+        assert_eq!(f.format(F_OPACITY), "100");
         assert_eq!(Full::find_key(b"opacity"), Some(F_OPACITY));
         f.set(F_OPACITY, b"60").unwrap();
         assert_eq!(f.opacity, Some(60));
@@ -913,6 +928,16 @@ mod tests {
         assert_eq!(f.opacity, Some(60), "a bad value leaves it alone");
         f.set(F_OPACITY, b"Minimap").unwrap();
         assert_eq!(f.opacity, None);
+        assert_eq!(f.format(F_OPACITY), "minimap");
+        assert_eq!(f.moving_opacity, 50, "half strength on the move by default");
+        assert_eq!(f.format(F_MOVING_OPACITY), "50");
+        assert_eq!(Full::find_key(b"movingopacity"), Some(F_MOVING_OPACITY));
+        f.set(F_MOVING_OPACITY, b"0").unwrap();
+        assert_eq!(f.moving_opacity, 0);
+        f.set(F_MOVING_OPACITY, b"100").unwrap();
+        assert!(f.set(F_MOVING_OPACITY, b"101").is_err());
+        assert!(f.set(F_MOVING_OPACITY, b"minimap").is_err());
+        assert_eq!(f.moving_opacity, 100, "a bad value leaves it alone");
         assert_eq!(f.hold_button, 0x0200, "the right bumper by default");
         assert_eq!(f.format(F_HOLD_BUTTON), "rb");
         assert_eq!(Full::find_key(b"holdbutton"), Some(F_HOLD_BUTTON));

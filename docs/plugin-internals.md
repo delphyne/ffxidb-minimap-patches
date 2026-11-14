@@ -81,7 +81,7 @@ map loads (and textures/label are created) **before** settings are applied.
 | `+0x1c`/`+0x20` | minimap center X / Y (screen) |
 | `+0x24` | map diameter (units); clip radius = `+0x24 * +0x08 * 0.5` |
 | `+0x10..+0x38` | game pointers from `FindGameSignatures` |
-| `+0x30` | **opacity byte** (alpha 0..255): `FfxiDB::SetOpacity` (`1006a5f0`) clamps the percentage to 0..100 and stores `floor(percent * 2.55)` (`roundsd` imm 9 then `_ftol2`; 100 gives 254 since 2.55 is inexact); `ApplySettings` stores the same from the `Opacity` key. RenderImpl reads it once per frame (`1007027d`) and uses `alpha << 24 \| 0xffffff` as the map and frame quads' diffuse. The full-screen map saves and overrides it like the view floats (`full.rs` `View::opacity`) |
+| `+0x30` | **opacity byte** (alpha 0..255): `FfxiDB::SetOpacity` (`1006a5f0`) clamps the percentage to 0..100 and stores `floor(percent * 2.55)` (`roundsd` imm 9 then `_ftol2`; 100 gives 254 since 2.55 is inexact); `ApplySettings` stores the same from the `Opacity` key. RenderImpl reads it once per frame (`1007027d`) and uses `alpha << 24 \| 0xffffff` as the map and frame quads' diffuse. The full-screen map saves and overrides it like the view floats (`full.rs` `View::opacity`), writing each frame a byte eased over 500 ms between the `<Full>` `Opacity` and `MovingOpacity` settings; "moving" is the player's map position (the same `player_map_pos` the dots use) having changed within the last 150 ms, the grace covering frames the client does not step the position on (`full.rs` `Motion`, `Fade`, 2026-11-14) |
 | `+0x94` | map-name text element |
 | `+0xa8`/`+0xac` | **player map coordinates in texture units** (map px × `+0x14`; RenderImpl stores them each frame and centres the map on them) |
 | `+0xbc`/`+0xc0` | **last pointer position** (floats, screen px). `MouseImpl` stores every event's x/y here before dispatching (`+0xb8` = dragging, `+0xb0`/`+0xb4` = drag offset); the dot/label drawer (`1006e6e0`) uses them to put the hover label at `(mouseX - w/2 + 0.5, mouseY - h - 5 + 0.5)`, i.e. the same pixel space as text-element `SetLocation`. The patch's pointer-follow mode reads them |
@@ -664,7 +664,9 @@ The patch also writes a second block, `<Track>` (`Enabled` false, `Color`
 `#FFFF2020`, `Size` 8), a third, `<Icons>` (`Enabled` false, `Size` 5,
 `ShowLocked` true, `ShowExits` true, `Style` game, `Opacity` 100, `Blink`
 true, `ZoomCurve` 0.75, `ShrinkCurve` 0.35), and a fourth, `<Full>`
-(`Zoom` 0 = fit), read and written by the same hooks (`xml.rs`
+(`Zoom` 0 = fit, `CloseKey`, `CancelButton`, `Opacity` 100 while the
+player stands, `HoldButton`, `IconSize`, `Mask`, `MovingOpacity` 50 while
+they walk), read and written by the same hooks (`xml.rs`
 `load_element` / `write_blocks`).
 
 Flat keys the cave used before the block (`Coords`, `FontSize`, `TextColor`,

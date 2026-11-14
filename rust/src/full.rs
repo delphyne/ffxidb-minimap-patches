@@ -49,6 +49,118 @@ pub fn opacity_byte(percent: u32) -> u8 {
     (percent.min(100) as f64 * 2.55) as u8
 }
 
+/// The percentage an opacity byte stands for, the inverse of
+/// `opacity_byte` (254 is 100, as the stock setter rounds).
+pub fn opacity_percent(byte: u8) -> u32 {
+    ((byte as f64 / 2.55).round() as u32).min(100)
+}
+
+/// How long the full map takes to fade between its still and moving
+/// opacities, ms.
+pub const FADE_MS: u32 = 500;
+/// How long the player has to hold a position before counting as
+/// stopped, ms: the client does not step the position on every rendered
+/// frame, and the odd still frame mid-stride must not start a fade back.
+pub const STOP_GRACE_MS: u32 = 150;
+/// The least change in the player's map position (map px) that counts as
+/// a move; the position is recomputed from the same floats while the
+/// player stands, so anything beyond float noise is a step.
+pub const MOVE_EPS_PX: f32 = 1e-4;
+
+/// Is the player moving? Fed the player's map position every frame; a
+/// change beyond `MOVE_EPS_PX` marks a move, and the player counts as
+/// moving until `STOP_GRACE_MS` have passed without one. No position
+/// (no player entity) reads as standing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    last_pos: Option<(f32, f32)>,
+    /// When the position last changed (None: never, or reset).
+    last_move_ms: Option<u32>,
+    last_now: u32,
+}
+
+impl Motion {
+    /// Forget the history: the next frame seeds the position and reads as
+    /// standing.
+    pub fn reset(&mut self) {
+        *self = Motion::default();
+    }
+
+    /// Take this frame's position and clock; true while moving.
+    pub fn tick(&mut self, now: u32, pos: Option<(f32, f32)>) -> bool {
+        if let (Some(p), Some(q)) = (pos, self.last_pos) {
+            if (p.0 - q.0).abs() > MOVE_EPS_PX || (p.1 - q.1).abs() > MOVE_EPS_PX {
+                self.last_move_ms = Some(now);
+            }
+        }
+        self.last_pos = pos;
+        self.last_now = now;
+        self.moving()
+    }
+
+    /// The last tick's answer.
+    pub fn moving(&self) -> bool {
+        match self.last_move_ms {
+            Some(t) => self.last_now.wrapping_sub(t) < STOP_GRACE_MS,
+            None => false,
+        }
+    }
+}
+
+/// The full map's opacity byte, eased between the still and the moving
+/// values: linear, the whole span in `FADE_MS`, so a turn-around part way
+/// comes back in proportionally less. The level is kept in byte units as
+/// a float so slow frames and small spans still move. A change of either
+/// value (a setting given while the map is open) snaps, like the stock
+/// `opacity` command does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fade {
+    /// The current level in byte units (None: snap to the target on the
+    /// next tick, as when the map has just opened).
+    level: Option<f32>,
+    last_ms: Option<u32>,
+    /// The (still, moving) bytes last ticked with.
+    ends: (u8, u8),
+}
+
+impl Fade {
+    /// Snap to the target on the next tick.
+    pub fn reset(&mut self) {
+        *self = Fade::default();
+    }
+
+    /// Step toward `moving` (true) or `still` (false) by the time since
+    /// the last tick; the byte to write this frame.
+    pub fn tick(&mut self, now: u32, moving: bool, still: u8, moving_byte: u8) -> u8 {
+        let target = if moving { moving_byte } else { still } as f32;
+        let span = (still as f32 - moving_byte as f32).abs();
+        let dt = match self.last_ms {
+            Some(t) => now.wrapping_sub(t).min(FADE_MS) as f32,
+            None => 0.0,
+        };
+        self.last_ms = Some(now);
+        if self.ends != (still, moving_byte) {
+            self.ends = (still, moving_byte);
+            self.level = None;
+        }
+        let level = match self.level {
+            None => target,
+            Some(l) => {
+                let step = span * dt / FADE_MS as f32;
+                if (target - l).abs() <= step {
+                    target
+                } else if target > l {
+                    l + step
+                } else {
+                    l - step
+                }
+            }
+        };
+        self.level = Some(level);
+        level.round().clamp(0.0, 255.0) as u8
+    }
+}
+
 /// Mouse event kinds as MouseImpl receives them.
 pub const MOUSE_MOVE: u32 = 0;
 pub const MOUSE_DOWN: u32 = 1;
@@ -452,5 +564,86 @@ mod tests {
         f.set_zoom(1000.0);
         assert!(close(f.zoom, MAX_ZOOM));
         assert!(!f.mouse(7, 0, 0, (0.0, 0.0)), "unknown kinds pass through");
+    }
+
+    #[test]
+    fn opacity_percent_inverts_the_byte() {
+        for pct in 0..=100 {
+            assert_eq!(opacity_percent(opacity_byte(pct)), pct, "{pct}");
+        }
+        assert_eq!(opacity_percent(255), 100);
+    }
+
+    #[test]
+    fn motion_counts_a_step_and_holds_through_the_grace() {
+        let mut m = Motion::default();
+        assert!(!m.tick(0, Some((10.0, 10.0))), "the first frame seeds");
+        assert!(!m.tick(16, Some((10.0, 10.0))), "standing");
+        assert!(m.tick(32, Some((10.05, 10.0))), "a step");
+        assert!(m.tick(48, Some((10.05, 10.0))), "a still frame mid-stride");
+        assert!(m.tick(32 + STOP_GRACE_MS - 1, Some((10.05, 10.0))));
+        assert!(!m.tick(32 + STOP_GRACE_MS, Some((10.05, 10.0))), "stopped");
+        assert!(
+            !m.tick(1000, Some((10.05, 10.0 + MOVE_EPS_PX / 2.0))),
+            "float noise is not a step"
+        );
+        assert!(!m.tick(1016, None), "no entity: standing");
+        assert!(!m.tick(1032, Some((50.0, 50.0))), "reappearing seeds again");
+        m.last_move_ms = Some(1032);
+        m.reset();
+        assert_eq!(m, Motion::default());
+        // the clock wrapping around is just a dt
+        assert!(!m.tick(u32::MAX - 10, Some((0.0, 0.0))));
+        assert!(m.tick(u32::MAX - 5, Some((1.0, 0.0))));
+        assert!(m.tick(5, Some((1.0, 0.0))), "16 ms later, still moving");
+    }
+
+    #[test]
+    fn fade_snaps_first_then_eases_over_half_a_second() {
+        let mut f = Fade::default();
+        assert_eq!(
+            f.tick(0, false, 254, 127),
+            254,
+            "snaps to the target at first"
+        );
+        assert_eq!(f.tick(16, false, 254, 127), 254);
+        // moving: a 127-step span over FADE_MS
+        let b = f.tick(16 + FADE_MS / 2, true, 254, 127);
+        assert!(
+            (b as i32 - 191).abs() <= 1,
+            "half way after half the time: {b}"
+        );
+        assert_eq!(f.tick(16 + FADE_MS, true, 254, 127), 127, "arrived");
+        assert_eq!(f.tick(16 + 2 * FADE_MS, true, 254, 127), 127, "and stays");
+        // turning around part way comes back in proportion
+        let t0 = 16 + 2 * FADE_MS;
+        let b = f.tick(t0 + FADE_MS / 4, false, 254, 127);
+        assert!((b as i32 - 159).abs() <= 1, "a quarter back: {b}");
+        assert_eq!(f.tick(t0 + FADE_MS, false, 254, 127), 254);
+        // a stalled frame counts as at most FADE_MS
+        let mut g = Fade::default();
+        g.tick(0, false, 254, 0);
+        assert_eq!(g.tick(10_000, true, 254, 0), 0);
+        // no span: nothing to fade
+        let mut h = Fade::default();
+        h.tick(0, false, 100, 100);
+        assert_eq!(h.tick(1, true, 100, 100), 100);
+        // either value changing (`full opacity` while open) snaps
+        let mut k = Fade::default();
+        k.tick(0, false, 254, 127);
+        assert_eq!(k.tick(1, false, 127, 0), 127);
+        assert_eq!(
+            k.tick(2, false, 127, 50),
+            127,
+            "the other end: no visible change"
+        );
+        assert_eq!(
+            k.tick(3, true, 127, 50),
+            127,
+            "and then a fade to it starts"
+        );
+        assert_eq!(k.tick(3 + FADE_MS, true, 127, 50), 50);
+        k.reset();
+        assert_eq!(k.tick(0, true, 254, 127), 127, "reset snaps again");
     }
 }

@@ -274,6 +274,15 @@ fn full(host: &mut RealHost, ov: &Overlay) {
             raw[5],
         ])
     ));
+    host.print(&format!(
+        "fu dbg: moving fade.byte still movingopacity: {}",
+        line(&[
+            ov.motion.moving() as u32,
+            ov.fade_written.unwrap_or(0) as u32,
+            ov.full_cfg.opacity.unwrap_or(0),
+            ov.full_cfg.moving_opacity,
+        ])
+    ));
     let pad = &host.glue.pad;
     let xslot = pad.xinput_slot.unwrap_or(0);
     let ptr = pad.addrs.map_or(0, |a| a.state_ptr);

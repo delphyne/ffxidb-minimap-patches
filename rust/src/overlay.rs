@@ -175,6 +175,14 @@ pub struct Overlay {
     /// When the sticks were last applied to the full map (None: not since
     /// it opened), for frame timing.
     pub stick_ms: Option<u32>,
+    /// Is the player walking? From the map position, frame to frame.
+    pub motion: full::Motion,
+    /// The full map's opacity, eased between the still and moving settings.
+    pub fade: full::Fade,
+    /// The opacity byte the fade last wrote (None: none yet). Following the
+    /// minimap (`full opacity minimap`), a live byte that is not this one
+    /// was set meanwhile (`//ffxidb opacity`) and is adopted.
+    pub fade_written: Option<u8>,
     pub marker: MarkerLast,
     pub icons_last: IconsLast,
     /// This frame, on the full map: the name of the entity whose dot the
@@ -211,6 +219,9 @@ impl Default for Overlay {
             pad_watch: false,
             pad_prev: None,
             stick_ms: None,
+            motion: full::Motion::default(),
+            fade: full::Fade::default(),
+            fade_written: None,
             marker: MarkerLast::default(),
             icons_last: IconsLast::default(),
             entity_hover: None,
@@ -617,16 +628,34 @@ impl Overlay {
     /// Rewrite the stock view for this frame: the map quad is a centred
     /// square of the `Mask` fraction of the screen's height, at the session
     /// zoom; the square flag makes the dot clip a square (the whole quad).
+    /// The opacity is the `Opacity` setting while the player stands and
+    /// `MovingOpacity` while they walk, faded between over half a second.
     fn apply_full(&mut self, host: &mut impl Host) {
         let Some(screen) = host.screen_size() else {
             return;
         };
-        let ppu = self.full.saved.map_or(host.read_view().ppu, |(v, _)| v.ppu);
-        // the setting's opacity, or (`minimap`) the live byte, left as is
-        let opacity = match self.full_cfg.opacity {
+        let live = host.read_view();
+        let ppu = self.full.saved.map_or(live.ppu, |(v, _)| v.ppu);
+        let now = host.now_ms();
+        let moving = self.motion.tick(now, host.player_map_pos());
+        // the still opacity: the setting's, or (`minimap`) the minimap's
+        // own byte: what was there at entry, or what `//ffxidb opacity`
+        // set meanwhile (a live byte the fade did not write), which the
+        // exit restores too
+        let still = match self.full_cfg.opacity {
             Some(pct) => full::opacity_byte(pct),
-            None => host.read_view().opacity,
+            None => {
+                if self.fade_written != Some(live.opacity) {
+                    if let Some((v, _)) = self.full.saved.as_mut() {
+                        v.opacity = live.opacity;
+                    }
+                }
+                self.full.saved.map_or(live.opacity, |(v, _)| v.opacity)
+            }
         };
+        let moving_byte = full::opacity_byte(self.full_cfg.moving_opacity);
+        let opacity = self.fade.tick(now, moving, still, moving_byte);
+        self.fade_written = Some(opacity);
         let mask = self.full_cfg.mask as f32 / 100.0;
         // the zoom no less than fills the frame, before the geometry takes
         // it; the centre is kept on the image once the geometry is known
@@ -669,6 +698,9 @@ impl Overlay {
         let screen = host.screen_size();
         let zoom = self.opening_zoom(screen);
         self.full.enter(stock, square, screen, zoom);
+        self.motion.reset();
+        self.fade.reset();
+        self.fade_written = None;
         self.apply_full(host);
         // buttons already down (the one that opened the map, say) are not presses
         self.pad_prev = host.pad_buttons();
@@ -677,19 +709,22 @@ impl Overlay {
     }
 
     /// `//ffxidb full off` (and unload): put the stock view back. The
-    /// opacity goes back to what was saved at entry only when the full map
-    /// had its own; following the minimap, the byte was never ours to
-    /// restore (a `//ffxidb opacity` given meanwhile must stick).
+    /// opacity goes back to what was saved at entry when the full map had
+    /// its own; following the minimap, the byte is the minimap's (a
+    /// `//ffxidb opacity` given meanwhile must stick): what `apply_full`
+    /// adopted into the saved view, or a change made since the last frame.
     pub fn full_exit(&mut self, host: &mut impl Host) {
         if let Some((mut v, square)) = self.full.exit() {
-            if self.full_cfg.opacity.is_none() {
-                v.opacity = host.read_view().opacity;
+            let live = host.read_view().opacity;
+            if self.full_cfg.opacity.is_none() && self.fade_written != Some(live) {
+                v.opacity = live;
             }
             host.set_view(&v);
             host.set_square_flag(square);
             host.pad_capture(false, self.full_cfg.hold_button);
         }
         self.stick_ms = None;
+        self.fade_written = None;
     }
 
     /// The frame-texture bind, which RenderImpl does after the map, the
@@ -2054,7 +2089,8 @@ pub mod tests {
     #[test]
     fn full_opacity_follows_the_minimap_or_the_setting() {
         let (mut o, mut h) = with_full();
-        // default: the minimap's byte, untouched and tracked live
+        // `minimap`: the minimap's byte, untouched and tracked live
+        o.full_cfg.opacity = None;
         o.full_enter(&mut h);
         assert_eq!(h.view.opacity, 0xcc);
         h.view.opacity = 0x80; // `//ffxidb opacity 50` while the map is open
@@ -2076,6 +2112,76 @@ pub mod tests {
         o.full_exit(&mut h);
         assert_eq!(h.view.opacity, 0x80, "what was there at entry");
         assert_eq!(h.view.diameter, 220.0, "the rest of the view too");
+    }
+
+    #[test]
+    fn full_opacity_fades_to_the_moving_setting_and_back() {
+        let (mut o, mut h) = with_full();
+        // defaults: opaque standing, half on the move
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 254);
+        h.now_ms = 16;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 254, "standing: opaque");
+        // a step: the fade starts, half way after a quarter second
+        h.player_pos = Some((301.0, 180.2));
+        h.now_ms = 32;
+        assert!(!o.map_gate(&mut h));
+        assert!(h.view.opacity > 240, "just started: {}", h.view.opacity);
+        h.now_ms = 32 + full::FADE_MS / 2;
+        h.player_pos = Some((301.3, 180.2)); // still walking
+        assert!(!o.map_gate(&mut h));
+        // 266 ms of the 500 since the last standing frame
+        assert!(
+            (h.view.opacity as i32 - 186).abs() <= 2,
+            "half way: {}",
+            h.view.opacity
+        );
+        h.now_ms = 32 + full::FADE_MS;
+        h.player_pos = Some((301.5, 180.2));
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 127, "the moving opacity");
+        // stops: half strength through the grace, then back up
+        let stop = h.now_ms;
+        h.now_ms = stop + full::STOP_GRACE_MS - 1;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(
+            h.view.opacity, 127,
+            "a still frame mid-stride changes nothing"
+        );
+        h.now_ms = stop + full::STOP_GRACE_MS;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 127, "the fade back starts here");
+        h.now_ms = stop + full::STOP_GRACE_MS + full::FADE_MS / 2;
+        assert!(!o.map_gate(&mut h));
+        assert!(
+            (h.view.opacity as i32 - 191).abs() <= 2,
+            "half way back: {}",
+            h.view.opacity
+        );
+        h.now_ms = stop + full::STOP_GRACE_MS + full::FADE_MS;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 254, "back to standing");
+        // the moving setting changing applies on the next frame
+        o.full_cfg.moving_opacity = 20;
+        h.player_pos = Some((302.0, 180.2));
+        h.now_ms += 16;
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 51, "a changed setting snaps");
+        // exit mid-fade: the stock byte comes back whole
+        o.full_exit(&mut h);
+        assert_eq!(h.view.opacity, 0xcc, "what was there at entry");
+        // reopened while walking: at the moving opacity from the first frame
+        o.full_cfg.moving_opacity = 50;
+        o.full_enter(&mut h);
+        assert_eq!(h.view.opacity, 254, "the first frame seeds the position");
+        h.player_pos = Some((303.0, 180.2));
+        h.now_ms += 16;
+        assert!(!o.map_gate(&mut h));
+        h.now_ms += full::FADE_MS;
+        h.player_pos = Some((304.0, 180.2));
+        assert!(!o.map_gate(&mut h));
+        assert_eq!(h.view.opacity, 127);
     }
 
     #[test]
