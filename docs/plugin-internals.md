@@ -705,7 +705,10 @@ Since 2026-11-11 nothing the build uses is an address: the patcher locates
 its sites and `ffxidb_rs.dll` its routines by byte signature, exactly once
 each ([patching.md](patching.md), "Signatures"). The signatures were cut
 from 1.2.3.17 with `tools/analysis/sigs.py` (rel32s and image addresses
-wildcarded) and fit 1.2.3.14 as well, whose hooked code is byte-identical:
+wildcarded) and fit 1.2.3.14 as well, whose hooked code is byte-identical
+(2026-11-13: `cave_save`'s signature had kept the first byte of a trailing
+`call rel32`, so it missed 1.2.3.14 until that byte was wildcarded too; a
+signature that ends inside a rel32 or an image address must end in `??`):
 
 | what | where the table is | found by |
 |---|---|---|
