@@ -132,7 +132,9 @@ enabled):
   visible on a zoomed-out map. The icons are the client's own art, borrowed at run time from the
   UI sprites the full-screen map draws them with (no files read, nothing
   extracted); `style glyph` uses the patch's simple shapes instead, which
-  are also the fallback on an unmatched client build. **Built 2026-10-23,
+  are also the fallback on an unmatched client build. The icons are drawn
+  under the game's own player marker (and under the frame line, like the
+  entity dots), so the marker is never hidden by one. **Built 2026-10-23,
   not yet run in game**; `//ffxidb icons debug` prints what it resolved
   and read (docs/plugin-internals.md "Map points of interest", "Map icon
   art").

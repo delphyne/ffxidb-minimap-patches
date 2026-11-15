@@ -116,6 +116,10 @@ pub trait Host {
     /// Draw a textured triangle list with `texture` bound (the texture
     /// modulated by the diffuse colour), same place and time.
     fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]);
+    /// After drawing from inside RenderImpl (the frame bind): put stage 0
+    /// back the way the dot drawer left it for the frame quad and the
+    /// player marker, the texture's colour and alpha alone.
+    fn frame_quad_states(&mut self);
     /// The client's own art for a map icon id, textures resolved for this
     /// frame; None when the client build is not matched, the icon has no
     /// part, or no texture is loaded for it.

@@ -765,8 +765,8 @@ impl Host for RealHost<'_> {
     fn draw_triangles(&mut self, verts: &[ColorVertex]) {
         // The state and call sequence of the stock range-ring drawer
         // (`1006d2a0`): diffuse colour and alpha from the vertex, no texture,
-        // XYZRHW|DIFFUSE vertices with the half-pixel offset the stock quads
-        // use. RenderImpl re-sets every state it needs at the start of the
+        // XYZRHW|DIFFUSE vertices with the half-pixel offset and the z the
+        // stock quads use (the depth test is live, see `device::STOCK_Z`). RenderImpl re-sets every state it needs at the start of the
         // next frame, and Hook.dll's text draw (which follows) sets its own.
         let dev = rd32(self.this + fld::DEVICE);
         if dev == 0 || verts.len() < 3 {
@@ -777,7 +777,7 @@ impl Host for RealHost<'_> {
             .map(|v| RhwVertex {
                 x: v.x - 0.5,
                 y: v.y - 0.5,
-                z: 0.0,
+                z: device::STOCK_Z,
                 rhw: 1.0,
                 color: v.color,
             })
@@ -814,7 +814,7 @@ impl Host for RealHost<'_> {
             .map(|v| RhwTexVertex {
                 x: v.x - 0.5,
                 y: v.y - 0.5,
-                z: 0.0,
+                z: device::STOCK_Z,
                 rhw: 1.0,
                 color: v.color,
                 u: v.u,
@@ -839,6 +839,27 @@ impl Host for RealHost<'_> {
                 device::TEX_VERTEX_STRIDE,
             );
             at!(Std3, vslot(dev, device::SET_TEXTURE))(dev, 0, 0);
+        }
+    }
+
+    fn frame_quad_states(&mut self) {
+        // What the dot drawer set before the frame quad (stage 0 COLOROP and
+        // ALPHAOP SELECTARG1, COLORARG1 and ALPHAARG1 TEXTURE), which the
+        // frame quad (FVF 0x104, no diffuse) and the player marker are drawn
+        // with. The two draw helpers above leave the stage modulating by the
+        // diffuse, which with no diffuse in the vertices would double the
+        // frame's colours. The FVF and the texture RenderImpl sets itself
+        // right after the bind.
+        let dev = rd32(self.this + fld::DEVICE);
+        if dev == 0 {
+            return;
+        }
+        unsafe {
+            let stage = at!(Std4, vslot(dev, device::SET_STAGE_STATE));
+            stage(dev, 0, device::TSS_COLOROP, device::TOP_SELECTARG1);
+            stage(dev, 0, device::TSS_COLORARG1, device::TA_TEXTURE);
+            stage(dev, 0, device::TSS_ALPHAOP, device::TOP_SELECTARG1);
+            stage(dev, 0, device::TSS_ALPHAARG1, device::TA_TEXTURE);
         }
     }
 

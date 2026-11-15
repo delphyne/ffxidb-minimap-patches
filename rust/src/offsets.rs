@@ -256,6 +256,14 @@ pub mod device {
 
     pub const FVF_XYZRHW_DIFFUSE: u32 = 0x44;
     pub const FVF_XYZRHW_DIFFUSE_TEX1: u32 = 0x144; // what the stock dots and the game's sprites use
+    /// The z the stock frame quad and player marker carry (`0x3f000000` in
+    /// their vertices). The plugin never touches the depth states, so the
+    /// test the game leaves on is live: a quad drawn at z 0 before the
+    /// marker wrote 0 to the depth buffer and the marker, at 0.5, failed
+    /// the test wherever that quad lay, transparent padding included (the
+    /// marker cut off along an icon's square, 2026-11-15). Drawing at the
+    /// stock z keeps the later stock draws passing (LESSEQUAL).
+    pub const STOCK_Z: f32 = 0.5;
     pub const VERTEX_STRIDE: u32 = 20; // x y z rhw (f32) + diffuse (u32)
     pub const TEX_VERTEX_STRIDE: u32 = 28; // + u v (f32)
     pub const PT_TRIANGLELIST: u32 = 4;

@@ -117,7 +117,7 @@ match:
 
 | slot | call | used as |
 |---|---|---|
-| `0xc8` | SetRenderState(dev, state, value) | RenderImpl's blend setup: `0x13` SRCBLEND=5, `0x14` DESTBLEND=6, `0x1b` ALPHABLENDENABLE, `0x07` ZENABLE=0 |
+| `0xc8` | SetRenderState(dev, state, value) | RenderImpl's blend setup: `0x13` SRCBLEND=5, `0x14` DESTBLEND=6, and nothing else: no `push 7`/`0xe`/`0x1b` precedes any SetRenderState call in the image (checked in the 1.2.3.17 disassembly, 2026-11-15; an earlier version of this row claimed ZENABLE=0 and ALPHABLENDENABLE). Alpha blending and the **depth test** are whatever the game's UI pass left on, and the depth test is live: the stock quads (frame, player marker) carry z 0.5, and a patch quad drawn at z 0 before the marker blocked it (see "Drawing order") |
 | `0xf4` | SetTexture(dev, stage, texture) | `(0, 0)` to unbind |
 | `0xfc` | SetTextureStageState(dev, stage, type, value) | colour/alpha op and args: `(0,1,2)` COLOROP=SELECTARG1, `(0,2,0)` COLORARG1=DIFFUSE (2 = TEXTURE), `(0,4,2)` ALPHAOP, `(0,5,0)` ALPHAARG1 |
 | `0x120` | DrawPrimitiveUP(dev, type, count, vertices, stride) | 3 = line strip (rings), 2 = line list (target line), 5 = triangle strip (quads, dots), 4 = triangle list (patch marker) |
@@ -332,7 +332,7 @@ clip is a square (the whole quad). Fields and formulas (RenderImpl,
 | centre | `+0x1c`/`+0x20` | `W/2`, `H/2` |
 | view centre (texture units) | `+0xa8`/`+0xac`, stored by RenderImpl at `10070155`/`1007015e` as `mapPos * +0x14` | the `pan` hook (`cave_pan`, jmp at `0x10070166`, displaced `mov eax,[eax]; call [eax+0xc8]`) adds `pan * +0x14` right after the store; the map quad's UV window and every dot use the shifted value |
 | screen size | the graphics-info object `info = [[svc]+0](svc)` with `svc = [core+4]` (the text service; LoadMapForZone gets it this way and divides `[info+0x3164]`, the back-buffer width, by `[info+0x316c]`, the UI width, for the UI scale); the height is taken from `[info+0x3168]` (**assumed**; `full debug` prints `info+0x3160..+0x3174`). A first build read these off the core context and got nothing, so the map never resized (2026-10-29) | |
-| player marker | drawn last, at the frame's centre computed from `+0x00`/`+0x04` + `ppu * frame/2`, rotated by the player entity's heading (`+0x18`), scaled by `ppu` | the frame-texture bind (`tramp_frame`, after the frame quad's vertices and before the marker) moves `+0x00`/`+0x04` by `-pan * z` so the marker lands on the player; the render tail writes the view back |
+| player marker | drawn last, at the frame's centre computed from `+0x00`/`+0x04` + `ppu * frame/2`, rotated by the player entity's heading (`+0x18`), scaled by `ppu` | the frame-texture bind (`tramp_frame`, after the frame quad's vertices and before the marker) moves `+0x00`/`+0x04` by `-pan * z` so the marker lands on the player; the render tail writes the view back. The points of interest are drawn from the same bind, so they come out under the marker (drawn from the render tail, after RenderImpl, they covered it, 2026-11-15; see "Drawing order" below) |
 
 RenderImpl samples the map texture with `D3DTADDRESS_BORDER` on both
 axes and an opaque black border colour (`SetTextureStageState(0, 13/14,
@@ -355,6 +355,31 @@ frame quad (drawn, FVF `0x104` without diffuse, with the dot drawer's
 states) and RenderImpl sets every state again next frame. The dots are
 drawn between the two binds with stage 1 multiplying by their diffuse
 alpha, which the stock colours have at `0xff`.
+
+**Drawing order.** RenderImpl's sequence from the dots on: the entity
+dots → the range rings / target line (`1006ddb0`) → the frame quad's
+vertices → stage 0 set to `SELECTARG1 TEXTURE` for colour and alpha
+(`SetTextureStageState(0, 1/2/4/5, 2)`) → **the frame-texture bind**
+(`tramp_frame`) → `SetFVF(0x104)` → the frame quad → the player marker
+(its texture at `+0x1e4`, the same FVF and stage states) → return into
+the `co_render` tail. The patch draws its points of interest from the
+bind, so they lie under the frame line like the dots and under the
+marker, and then puts stage 0 back to the four states above
+(`engine.rs` `frame_quad_states`): its draw helpers leave stage 0
+modulating by the diffuse, and the frame quad's vertices carry none, so
+without the reset the frame would draw doubled. The FVF and the texture
+need no care, RenderImpl sets both right after the bind. The patch's
+vertices carry the stock z of 0.5 (`offsets::device::STOCK_Z`): the
+depth test is on and the plugin never turns it off, so a first version
+at z 0 wrote 0 into the depth buffer under every icon's square and the
+marker, drawn after at 0.5, failed the test there. The square includes
+the sprite part's transparent padding, so the marker came out cut off
+along a straight edge above the visible book with the map showing
+through the gap (screenshot of 2026-11-15; it looked like the icon was
+drawn on top, which the disassembly ruled out). The tracking
+marker stays at the tail: pinned, it sits on the frame line and would
+hide under it. Until 2026-11-15 the icons were drawn from the tail too,
+over the player marker, which went missing under a book or a crystal.
 
 The view centre is kept as a map position (`full.rs` `Full::center`),
 pinned: RenderImpl centres on the player every frame, and the `pan` hook

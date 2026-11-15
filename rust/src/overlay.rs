@@ -291,8 +291,10 @@ impl Overlay {
     }
 
     /// Tail of `RenderImpl`, every frame the minimap is drawn: the tracking
-    /// marker first (a quad over the map), the point-of-interest glyphs,
-    /// then the overlay text on top.
+    /// marker (a quad over the map, drawn here so it stays above the frame
+    /// line it is pinned to), then the overlay text on top. The points of
+    /// interest are not drawn here: they go under the player marker, from
+    /// the frame bind ([`Overlay::frame_bind`]).
     pub fn render(&mut self, host: &mut impl Host) {
         if self.full.on {
             // undo the marker shift `frame_bind` made for this frame
@@ -307,7 +309,6 @@ impl Overlay {
             }
         }
         self.marker(host);
-        self.pois(host);
         self.overlay(host);
     }
 
@@ -324,22 +325,28 @@ impl Overlay {
     /// game's own verdict) are dimmed or hidden; exits can be hidden. On
     /// the full map the icon nearest the pointer, if the pointer is on it,
     /// is noted for the overlay to name.
-    pub fn pois(&mut self, host: &mut impl Host) {
+    ///
+    /// Runs from the frame-texture bind, inside RenderImpl after the dots
+    /// and before the frame quad and the player marker, so the marker is
+    /// never covered by an icon (from the render tail it was, 2026-11-15).
+    /// Returns whether anything was drawn, so the caller can put the
+    /// device's stage states back for the frame quad.
+    pub fn pois(&mut self, host: &mut impl Host) -> bool {
         self.icons_last = IconsLast::default();
         if !self.icons.enabled || !host.map_loaded() {
-            return;
+            return false;
         }
         let Some((zone, submap)) = host.current_map() else {
-            return;
+            return false;
         };
         self.icons_last.map = Some((zone, submap));
         let Some(list) = host.poi_visible(zone, submap) else {
-            return;
+            return false;
         };
         self.icons_last.available = true;
         self.icons_last.candidates = list.len() as u32;
         let Some(rec) = host.map_record(zone, submap) else {
-            return;
+            return false;
         };
         self.icons_last.record = true;
         let mm = host.minimap();
@@ -436,6 +443,7 @@ impl Overlay {
         if !verts.is_empty() {
             host.draw_triangles(&verts);
         }
+        self.icons_last.drawn > 0
     }
 
     /// Draw the wide-scan tracking marker: a plus over the tracked target's
@@ -728,12 +736,25 @@ impl Overlay {
     }
 
     /// The frame-texture bind, which RenderImpl does after the map, the
-    /// dots and the frame quad's vertices but before the player marker: the
-    /// marker is placed at the frame's centre (from `+0x00`/`+0x04`), so
-    /// with the full map panned the origin is moved by minus the pan in
-    /// screen px, which puts the marker on the player. `render` undoes it.
+    /// dots and the frame quad's vertices but before the frame quad is
+    /// drawn and the player marker after it. Two things happen here:
+    ///
+    /// * the points of interest are drawn, so they sit under the frame line
+    ///   like the dots and under the player marker, which must stay on top
+    ///   of everything; the stage states are then put back the way the dot
+    ///   drawer left them for the frame quad;
+    /// * on the full map the marker is placed at the frame's centre (from
+    ///   `+0x00`/`+0x04`), so with the map panned the origin is moved by
+    ///   minus the pan in screen px, which puts the marker on the player.
+    ///   `render` undoes it.
     pub fn frame_bind(&mut self, host: &mut impl Host, which: u32) {
-        if which != crate::api::TEX_FRAME || !self.full.on || self.full.pan == (0.0, 0.0) {
+        if which != crate::api::TEX_FRAME {
+            return;
+        }
+        if self.pois(host) {
+            host.frame_quad_states();
+        }
+        if !self.full.on || self.full.pan == (0.0, 0.0) {
             return;
         }
         let mm = host.minimap();
@@ -958,6 +979,8 @@ pub mod tests {
         pub screen: Option<(f32, f32)>,
         pub center_shifts: Vec<(f32, f32)>,
         pub origin_shifts: Vec<(f32, f32)>,
+        /// How many times the frame quad's stage states were put back.
+        pub frame_states_reset: u32,
         pub mouse_set: Vec<(f32, f32)>,
         pub ui_scale: f32,
         pub mouse: (f32, f32),
@@ -1102,6 +1125,9 @@ pub mod tests {
         }
         fn draw_textured(&mut self, texture: u32, verts: &[TexVertex]) {
             self.textured.push((texture, verts.to_vec()));
+        }
+        fn frame_quad_states(&mut self) {
+            self.frame_states_reset += 1;
         }
         fn icon_art(&mut self, icon: u8) -> Option<crate::sprites::IconArt> {
             self.icon_art.get(&icon).cloned()
@@ -1739,11 +1765,25 @@ pub mod tests {
         assert!(h.triangles.is_empty());
         assert!(o.icons_last.available && !o.icons_last.record);
 
-        // the render slot runs the pass
+        // the frame bind runs the pass, before the frame quad and the
+        // player marker, and puts the stage states back for them; the
+        // mask bind and the render tail do not draw icons (the tail would
+        // put them over the marker)
         let (mut o, mut h) = with_icons();
-        o.render(&mut h);
+        o.frame_bind(&mut h, crate::api::TEX_MASK);
+        assert!(h.poi_queries.is_empty());
+        o.frame_bind(&mut h, crate::api::TEX_FRAME);
         assert_eq!(h.poi_queries, vec![(230, 1)]);
         assert!(o.icons_last.drawn > 0);
+        assert_eq!(h.frame_states_reset, 1);
+        o.render(&mut h);
+        assert_eq!(h.poi_queries, vec![(230, 1)]);
+        assert_eq!(h.frame_states_reset, 1);
+        // nothing drawn (no table yet): the states are left alone
+        let (mut o, mut h) = with_icons();
+        h.poi = None;
+        o.frame_bind(&mut h, crate::api::TEX_FRAME);
+        assert_eq!(h.frame_states_reset, 0);
     }
 
     #[test]
@@ -2446,9 +2486,15 @@ pub mod tests {
             (poi(2, 1, 310.0, 185.0), false), // locked guide at (520, 260)
         ]);
         o.full_enter(&mut h);
-        o.render(&mut h); // hidden until the pointer moves
+        // a frame as RenderImpl runs it: the icons from the frame bind,
+        // the label from the tail
+        fn frame(o: &mut Overlay, h: &mut MockHost) {
+            o.frame_bind(h, crate::api::TEX_FRAME);
+            o.render(h);
+        }
+        frame(&mut o, &mut h); // hidden until the pointer moves
         h.mouse = (521.0, 241.0);
-        o.render(&mut h);
+        frame(&mut o, &mut h);
         assert_eq!(o.icons_last.hover, Some((Kind::HomePoint, true)));
         assert_eq!(
             h.text.as_deref(),
@@ -2458,7 +2504,7 @@ pub mod tests {
         // the locked one is named through its blink-off too
         h.now_ms += ICON_BLINK_ON_MS + 1;
         h.mouse = (519.0, 261.0);
-        o.render(&mut h);
+        frame(&mut o, &mut h);
         assert_eq!(o.icons_last.hover, Some((Kind::SurvivalGuide, false)));
         assert_eq!(o.icons_last.drawn, 1, "the blink still hides it");
         assert_eq!(
@@ -2470,19 +2516,19 @@ pub mod tests {
         );
         // off every icon: the coordinates alone
         h.mouse = (600.0, 300.0);
-        o.render(&mut h);
+        frame(&mut o, &mut h);
         assert_eq!(o.icons_last.hover, None);
         assert_eq!(h.text.as_deref(), Some(&*format_coords(350, 205)));
         // icons off: nothing to be over
         h.mouse = (521.0, 241.0);
         o.icons.enabled = false;
-        o.render(&mut h);
+        frame(&mut o, &mut h);
         assert_eq!(o.icons_last.hover, None);
         assert_eq!(h.text.as_deref(), Some(&*format_coords(310, 175)));
         // the minimap: the pointer is not on it
         o.icons.enabled = true;
         o.full_exit(&mut h);
-        o.render(&mut h);
+        frame(&mut o, &mut h);
         assert_eq!(o.icons_last.hover, None);
     }
 
