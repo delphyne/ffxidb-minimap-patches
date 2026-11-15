@@ -143,6 +143,10 @@ enabled):
   `fontsize`, `textcolor`, `backgroundcolor`, `x`, `y`, `valign`, `halign`, `hideonmap`, `followonmap`, `mapx`, `mapy`, `mapw`, `maph`), `//ffxidb coords
   <setting> <value>` sets one; they persist as a `<Coords>` block in
   `settings/FFXIDB.xml`. See [HANDOFF-coords.md](HANDOFF-coords.md).
+- **Which build is running** — `//ffxidb version`. Prints the build stamp
+  (time and git revision) of the `ffxidb_rs.dll` the game has loaded, so a
+  rebuilt DLL that `//reload ffxidb` did not pick up is told from one it
+  did. `tools/install.sh` prints the same stamp when it builds.
 - **Build check** — `//ffxidb stock`. Not a feature but the first thing to
   run after a Windower update: prints where the patch found the stock
   routines it calls in this plugin build, and Hook.dll's text-element

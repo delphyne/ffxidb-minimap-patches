@@ -119,6 +119,11 @@ Launch, and enable features from the Windower console:
 - `//ffxidb stock` — prints where the patch found the stock routines it
   calls in this plugin build (and Hook.dll's text-element routines), as
   RVAs. The first thing to run after a Windower update.
+- `//ffxidb version` (`ver`) — prints the build stamp of the `ffxidb_rs.dll`
+  the game is running: the UTC time and git revision `tools/install.sh`
+  passed to the build (`FFXIDB_RS_STAMP`, read by `rust/build.rs`; a plain
+  `cargo build` prints "unstamped build"). Compare it with what
+  `install.sh` printed to be sure a reload picked the new DLL up.
 
 If `ffxidb_rs.dll` is missing or was built for another API version, the
 patched plugin behaves as stock and prints one line saying so when settings

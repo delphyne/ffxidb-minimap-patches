@@ -597,7 +597,8 @@ co_help:
     db "    \cs(255,255,255)tr|track [on|off|<setting> [<value>]]\cr - Shows or sets the wide-scan tracking marker on the minimap: enabled, color, size.", 10
     db "    \cs(255,255,255)ic|icons [on|off|<setting> [<value>]]\cr - Shows or sets the game's map points of interest (home points, guides, waypoints, maws, exits) on the minimap: enabled, size, showlocked, showexits, style (game|glyph), opacity.", 10
     db "    \cs(255,255,255)fs|full [on|off|zoom <percent>|opacity <percent|minimap>|closekey <code>|cancelbutton <index>|zoom+|zoom-|center|player|keys|pad]\cr - Toggles the full-screen map (the minimap grown to the screen): drag to pan, wheel to zoom, Escape or the cancel button closes it (keys/pad print the codes to bind).", 10
-    db "    \cs(255,255,255)stock\cr - Prints where the patch found the stock routines it hooks into in this plugin build."
+    db "    \cs(255,255,255)stock\cr - Prints where the patch found the stock routines it hooks into in this plugin build.", 10
+    db "    \cs(255,255,255)ver|version\cr - Prints which build of ffxidb_rs.dll is running (time and git revision)."
     times ((3 - (($ - co_help) % 4)) + 4) % 4 db ' '
 co_help_end:
     db 0

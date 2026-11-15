@@ -34,6 +34,9 @@ if [ "${1:-}" != "--no-build" ]; then
         fi
         python3 -I "$HERE/patch/make_square_art.py" "$HERE/out/round_frame_101.png" "$HERE/out"
     fi
+    # the stamp `//ffxidb version` prints (build.rs reads it)
+    FFXIDB_RS_STAMP="$(date -u +'%Y-%m-%d %H:%M UTC') $(git -C "$HERE" describe --always --dirty 2>/dev/null || echo no-git)"
+    export FFXIDB_RS_STAMP
     (cd "$HERE/rust" && cargo zigbuild --release --target i686-pc-windows-gnu)
     python3 -I "$HERE/patch/patch_ffxidb.py" "$ORIG" "$DLL_BUILT"
 fi
@@ -48,6 +51,7 @@ install_dll() {
     mv "$dst.new" "$dst"
     echo "installed: $(basename "$dst")"
 }
+echo "build stamp: ${FFXIDB_RS_STAMP:-(not built this run)}"
 install_dll "$DLL_BUILT" "$PLUGINS/FFXIDB.dll"
 install_dll "$RS_BUILT" "$PLUGINS/ffxidb_rs.dll"
 if pgrep -f pol.exe >/dev/null 2>&1; then

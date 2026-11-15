@@ -59,6 +59,17 @@ fn join_value(tokens: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// `//ffxidb version`: which build of ffxidb_rs.dll the game is running,
+/// so a rebuilt DLL that was not picked up by `//reload ffxidb` is told
+/// from one that was.
+pub fn version_line() -> String {
+    format!(
+        "FFXIDB: ffxidb_rs.dll {} (api {}).",
+        crate::BUILD_STAMP,
+        crate::api::API_VERSION
+    )
+}
+
 impl Overlay {
     /// Handle `tokens` (token 0 is the sub-command; the `ffxidb` word is
     /// already stripped). Returns true when the command was ours.
@@ -89,6 +100,10 @@ impl Overlay {
         }
         if ieq(cmd, b"stock") {
             host.diagnostic(Diag::Stock, &*self);
+            return true;
+        }
+        if ieq(cmd, b"version") || ieq(cmd, b"ver") {
+            host.print(&version_line());
             return true;
         }
         if !(ieq(cmd, b"coords") || ieq(cmd, b"co")) {
@@ -569,6 +584,14 @@ mod tests {
         assert!(o.handle_command(&mut h, &toks("stock")));
         assert_eq!(h.diags, vec![Diag::Stock]);
         h.diags.clear();
+        assert!(o.handle_command(&mut h, &toks("version")));
+        assert_eq!(h.printed.last().unwrap(), &version_line());
+        assert!(h
+            .printed
+            .last()
+            .unwrap()
+            .starts_with("FFXIDB: ffxidb_rs.dll "));
+        assert!(o.handle_command(&mut h, &toks("ver")));
         o.handle_command(&mut h, &toks("co debug"));
         o.handle_command(&mut h, &toks("co mem"));
         o.handle_command(&mut h, &toks("co mem #1a2b"));

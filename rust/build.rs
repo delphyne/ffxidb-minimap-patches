@@ -9,6 +9,12 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FFXIDB_ART_DIR");
+    // The build stamp `//ffxidb version` prints, so the build running in the
+    // game can be told from the one on disk. tools/install.sh sets it to the
+    // time and the git revision; a plain `cargo build` has none.
+    println!("cargo:rerun-if-env-changed=FFXIDB_RS_STAMP");
+    let stamp = env::var("FFXIDB_RS_STAMP").unwrap_or_else(|_| "unstamped build".to_string());
+    println!("cargo:rustc-env=FFXIDB_RS_STAMP={stamp}");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let art_dir = env::var("FFXIDB_ART_DIR")
         .map(PathBuf::from)

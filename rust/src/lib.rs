@@ -20,6 +20,10 @@
 
 pub mod api;
 pub mod art;
+
+/// The build stamp `//ffxidb version` prints: the time and git revision
+/// tools/install.sh passed in through `FFXIDB_RS_STAMP` (see build.rs).
+pub const BUILD_STAMP: &str = env!("FFXIDB_RS_STAMP");
 pub mod command;
 pub mod full;
 pub mod grid;
